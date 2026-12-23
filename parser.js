@@ -19,6 +19,38 @@
   ];
   const TOOL_NAME = Object.fromEntries(TOOLS);
   const TOP_SESSIONS = 50;
+  // 어디서 썼는지: 같은 도구라도 터미널(CLI), 데스크톱 앱, 편집기(IDE)에서 쓸 수 있습니다.
+  const VIA = [['app', '앱'], ['cli', 'CLI'], ['ide', 'IDE'], ['exec', '자동 실행'], ['sdk', 'SDK'], ['other', '기타']];
+  const VIA_NAME = Object.fromEntries(VIA);
+  const viaClaude = (ep) => {
+    const e = str(ep).toLowerCase();
+    if (!e) return 'other';
+    if (e === 'cli') return 'cli';
+    if (e.includes('desktop')) return 'app';
+    if (/vscode|jetbrains|cursor|ide/.test(e)) return 'ide';
+    if (e.startsWith('sdk')) return 'sdk';
+    return 'other';
+  };
+  const viaCodex = (originator, source) => {
+    const o = str(originator).toLowerCase(), src = typeof source === 'string' ? source.toLowerCase() : '';
+    if (o.includes('desktop')) return 'app';
+    if (/vscode|jetbrains|ide/.test(o) || src === 'vscode') return 'ide';
+    if (o.includes('exec') || src === 'exec') return 'exec';
+    if (o.includes('cli') || src === 'cli') return 'cli';
+    return 'other';
+  };
+  const viaAntigravity = (path) => (/(?:^|\/)antigravity-cli\//i.test(path) ? 'cli'
+    : /(?:^|\/)antigravity\//i.test(path) ? 'app' : 'other');
+
+  // 계정 이름은 앞 몇 글자만 남기고 나머지는 버립니다. 버린 글자 수도 남기지 않습니다.
+  const maskAccount = (v) => {
+    const local = str(v).trim().split('@')[0].replace(/[^\p{L}\p{N}._-]/gu, '');
+    if (!local) return '';
+    return local.slice(0, Math.min(5, Math.max(1, Math.ceil(local.length / 2))));
+  };
+  // Antigravity CLI 로그에는 로그인한 계정이 적혀 있습니다. 가장 마지막 것을 씁니다.
+  const ACCOUNT_RE = /(?:authenticated successfully as|applyAuthResult: email=)\s*([^\s,]+@[^\s,]+)/g;
+  const isAccountLog = (p) => /(?:^|\/)antigravity[^/]*\/cli\.log$/i.test(p);
 
   // 사람이 직접 보낸 메시지가 아닌 것: 명령 출력·시스템 알림처럼 태그로 시작하는 글, 안내 문구
   const CLAUDE_GENERATED = [/^<[a-z][\w-]*[\s>]/i, /^Caveat:/, /^\[Request interrupted/];
@@ -74,7 +106,7 @@
       : '').trim();
 
   // 도구 하나의 기록 모음
-  const bucket = () => ({ msgs: new Map(), prompts: new Map(), sessions: new Map(), fallback: new Map(), records: 0 });
+  const bucket = () => ({ msgs: new Map(), prompts: new Map(), sessions: new Map(), fallback: new Map(), records: 0, account: '' });
   const TZ = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   function createAggregator() {
@@ -120,7 +152,7 @@
         const u = m.usage;
         const key = m.id ? `${m.id}|${str(r.requestId)}` : `uuid:${str(r.uuid) || b.records}`;
         putMsg(b, key, {
-          t, sid, model, side: !!r.isSidechain,
+          t, sid, model, side: !!r.isSidechain, via: viaClaude(r.entrypoint),
           in: tok(u.input_tokens), out: tok(u.output_tokens),
           cw: tok(u.cache_creation_input_tokens), cr: tok(u.cache_read_input_tokens),
         });
@@ -144,7 +176,7 @@
         f.sid = sid;
         files.set(path, f);
         b.records++;
-        touchSession(b, sid, t, str(p.cwd), { side });
+        touchSession(b, sid, t, str(p.cwd), { side, via: viaCodex(p.originator, p.source) });
         return;
       }
       const sid = str(p.session_id) || f.sid || path;
@@ -184,7 +216,7 @@
       if (r.type === 'PLANNER_RESPONSE') {
         // Antigravity의 입력 토큰에는 캐시 읽기가 들어 있지 않습니다.
         putMsg(b, key, {
-          t, sid, model: str(r.model) || '?', side: false,
+          t, sid, model: str(r.model) || '?', side: false, via: viaAntigravity(path),
           in: tok(r.input_tokens), out: tok(r.output_tokens), cw: 0, cr: tok(r.cache_read_tokens),
         });
       } else if (r.type === 'USER_INPUT') {
@@ -209,24 +241,34 @@
       else if (r.step_index != null && typeof r.created_at === 'string') antigravity(r, where);
     }
 
+    // 계정 로그는 여러 번 읽어도 마지막 계정 하나만 남습니다. 원래 주소는 저장하지 않습니다.
+    function addAccountLog(text) {
+      let last = '';
+      for (const m of String(text).matchAll(ACCOUNT_RE)) last = m[1];
+      const shown = maskAccount(last);
+      if (shown) B.antigravity.account = shown;
+    }
+
     function summarize(tool, b) {
       // 응답별 기록이 없는 Codex 세션만, 누적값이 늘어난 만큼을 한 번의 응답으로 셉니다.
+      // 여러 번 불러도 같은 결과가 나오도록 원래 기록은 건드리지 않고 사본에 더합니다.
+      const msgs = new Map(b.msgs);
       const withRecords = new Set([...b.msgs.values()].map((r) => r.sid));
-      for (const [sid, list] of b.fallback) {
+      for (const [sid, unsorted] of b.fallback) {
         if (withRecords.has(sid)) continue;
-        list.sort((x, y) => x.t - y.t);
+        const list = unsorted.slice().sort((x, y) => x.t - y.t);
         // 지금까지의 최댓값보다 늘어난 만큼만 셉니다. 같은 누적값이 되풀이되거나 줄었다 다시 늘어도 두 번 세지 않습니다.
         let top = { in: 0, out: 0, cw: 0, cr: 0 };
         list.forEach((e, i) => {
           const cur = codexRec(e.u, {});
           const d = {};
           ['in', 'out', 'cw', 'cr'].forEach((k) => { d[k] = Math.max(0, cur[k] - top[k]); top[k] = Math.max(top[k], cur[k]); });
-          if (d.in + d.out + d.cw + d.cr > 0) b.msgs.set(`f:${sid}:${i}`, Object.assign({ t: e.t, sid, model: e.model, side: false }, d));
+          if (d.in + d.out + d.cw + d.cr > 0) msgs.set(`f:${sid}:${i}`, Object.assign({ t: e.t, sid, model: e.model, side: false }, d));
         });
       }
-      if (!b.msgs.size) return null;
+      if (!msgs.size) return null;
 
-      const day = new Map(), model = new Map(), proj = new Map(), sess = new Map();
+      const day = new Map(), model = new Map(), proj = new Map(), sess = new Map(), via = new Map();
       const hours = new Array(24).fill(0);
       const total = zero();
       let subCalls = 0, first = Infinity, last = -Infinity;
@@ -236,8 +278,12 @@
       };
       const keyOf = (sid) => folderKey((b.sessions.get(sid) || {}).cwd);
 
-      for (const r of b.msgs.values()) {
+      for (const r of msgs.values()) {
         const p = keyOf(r.sid);
+        const v = r.via || (b.sessions.get(r.sid) || {}).via || 'other';
+        if (!via.has(v)) via.set(v, Object.assign(zero(), { sids: new Set() }));
+        add(via.get(v), r);
+        via.get(v).sids.add(r.sid);
         const D = dayOf(dayKey(r.t));
         if (!model.has(r.model)) model.set(r.model, zero());
         if (!proj.has(p)) proj.set(p, Object.assign(zero(), { sids: new Set() }));
@@ -282,6 +328,8 @@
         models: [...model.entries()].map(([k, v]) => Object.assign({ tool, model: k }, tokens(v))),
         folders: [...proj.entries()].map(([k, v]) => Object.assign({ tool, folder: labels.get(k), sessions: v.sids.size }, tokens(v))),
         topSessions: sessionRows.slice(0, TOP_SESSIONS),
+        surfaces: [...via.entries()].map(([k, v]) => Object.assign({ tool, via: k, sessions: v.sids.size }, tokens(v))).sort((a, c) => c.total - a.total),
+        account: b.account,
       };
     }
 
@@ -295,7 +343,7 @@
       return { version: 3, generatedAt: Date.now(), timeZone: TZ(), tools };
     }
 
-    return { addLine, finish, skippedLines: () => skipped };
+    return { addLine, addAccountLog, finish, skippedLines: () => skipped };
   }
 
   // 도구별 집계를 화면에 쓸 하나의 묶음으로 합칩니다.
@@ -357,7 +405,11 @@
       sessions, prompts, subagentCalls: sub, records,
       total: tokens(total),
       days, hours,
-      tools: list.map((s) => Object.assign({ tool: s.tool, name: TOOL_NAME[s.tool], first: s.first, last: s.last, sessions: s.sessions, prompts: s.prompts }, s.total)),
+      tools: list.map((s) => Object.assign({
+        tool: s.tool, name: TOOL_NAME[s.tool], first: s.first, last: s.last, sessions: s.sessions, prompts: s.prompts,
+        account: typeof s.account === 'string' ? s.account : '',
+        surfaces: Array.isArray(s.surfaces) ? s.surfaces : [],
+      }, s.total)),
       models: [].concat(...list.map((s) => s.models)).sort(byOutput),
       folders: [].concat(...list.map((s) => s.folders)).sort(byTotal),
       topSessions: [].concat(...list.map((s) => s.topSessions)).sort(byTotal).slice(0, TOP_SESSIONS),
@@ -378,7 +430,9 @@
     for (const [k, s] of Object.entries(fresh.tools)) {
       const before = o.tools[k] && o.tools[k].total ? o.tools[k].total.api_calls : 0;
       if (before && s.total.api_calls < before) shrunk.push({ tool: k, before, after: s.total.api_calls });
-      tools[k] = s;
+      // 이번 기록에서 계정을 못 찾았으면 전에 찾았거나 직접 넣은 계정을 이어 씁니다.
+      const keep = !s.account && o.tools[k] && o.tools[k].account && (o.tools[k].timeZone || o.timeZone) === fresh.timeZone;
+      tools[k] = keep ? Object.assign({}, s, { account: o.tools[k].account }) : s;
     }
     return { merged: { version: 3, generatedAt: fresh.generatedAt, timeZone: fresh.timeZone, tools }, dropped, shrunk };
   }
@@ -392,6 +446,7 @@
   function pickLogs(entries) {
     const paths = new Set(entries.map((e) => e.path));
     return entries.filter((e) => {
+      if (isAccountLog(e.path)) return true;
       const tool = toolOfPath(e.path);
       if (!tool) return false;
       if (/(?:^|\/)chunks\//i.test(e.path)) return false;
@@ -402,5 +457,5 @@
     });
   }
 
-  return { createAggregator, combine, merge, mergePlan, normalize, folderLabel, pickLogs, toolOfPath, TOOLS, TOOL_NAME };
+  return { createAggregator, combine, merge, mergePlan, normalize, folderLabel, pickLogs, toolOfPath, isAccountLog, maskAccount, TOOLS, TOOL_NAME, VIA, VIA_NAME };
 });

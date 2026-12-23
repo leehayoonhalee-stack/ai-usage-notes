@@ -14,6 +14,9 @@
   const MIN_PW = 8;
   const SESSIONS_SHOWN = 15;
   const MAX_LINE = 64 * 1024 * 1024;
+  const ACCOUNT_TAIL = 2 * 1024 * 1024;
+  const LIVE_MS = 60 * 1000;
+  const CHUNK = 4 * 1024 * 1024;
 
   const $ = (id) => document.getElementById(id);
   const state = { profile: null, rev: 0, key: null, data: null, view: null, metric: 'total', allSessions: false, lastActive: Date.now() };
@@ -60,7 +63,10 @@
     saveDB(db);
   });
   // 암호문을 바꾸는 쓰기는 읽었을 때의 rev와 같을 때만 합니다. 없어진 프로필은 되살리지 않습니다.
-  const updateSealed = (id, expectedRev, patch) => withLock(() => {
+  // guard: 잠금 차례가 왔을 때 아직 저장해도 되는지(그사이 잠그거나 연결을 끊지 않았는지) 다시 봅니다.
+  class CancelledError extends Error {}
+  const updateSealed = (id, expectedRev, patch, guard) => withLock(() => {
+    if (guard && !guard()) throw new CancelledError('cancelled');
     const db = loadDB();
     const p = db.profiles.find((x) => x.id === id);
     if (!p || (p.rev || 0) !== expectedRev) throw new StaleError('stale');
@@ -208,7 +214,7 @@
   };
   const setBusy = (on) => {
     busy = on;
-    ['btn-forgot', 'btn-new', 'btn-refresh', 'btn-password', 'reg-submit', 'unlock-submit'].forEach((id) => { $(id).disabled = on; });
+    ['btn-forgot', 'btn-new', 'btn-refresh', 'btn-live', 'btn-password', 'reg-submit', 'unlock-submit'].forEach((id) => { $(id).disabled = on; });
     document.querySelectorAll('.profile-btn').forEach((b) => { b.disabled = on; });
   };
 
@@ -221,8 +227,10 @@
     $('reg-files').value = '';
     $('refresh-files').value = '';
     pickedFiles = [];
+    pickedRoots = [];
     $('picked').textContent = '';
     $('btn-clear-picked').hidden = true;
+    $('btn-pick-legacy').hidden = !canLink;
     $('drop').classList.remove('done');
     resetMeter($('meter'), $('meter-text'));
     resetMeter($('meter2'), $('meter2-text'));
@@ -232,12 +240,11 @@
   // 파일마다 폴더 안 경로를 붙여 둡니다. 어느 도구의 기록인지와 Antigravity 대화 id를 경로로 압니다.
   const entryOf = (file, path) => ({ file, path: String(path || file.webkitRelativePath || file.name).replace(/\\/g, '/').replace(/^\/+/, '') });
   const logsOf = (list) => UsageParser.pickLogs(list);
-  const filesFromDrop = async (dataTransfer) => {
-    const entries = [...dataTransfer.items].map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+  const filesFromDrop = async (entries) => {
     const out = [];
     const walk = async (entry) => {
       if (entry.isFile) {
-        if (/\.jsonl$/i.test(entry.name)) out.push(entryOf(await new Promise((res, rej) => entry.file(res, rej)), entry.fullPath));
+        if (/\.jsonl$/i.test(entry.name) || UsageParser.isAccountLog(entry.fullPath.replace(/^\/+/, ''))) out.push(entryOf(await new Promise((res, rej) => entry.file(res, rej)), entry.fullPath));
       } else if (entry.isDirectory) {
         const reader = entry.createReader();
         for (;;) {
@@ -274,6 +281,12 @@
     for (const { file, path } of files) {
       if (!isCurrent()) return null;
       try {
+        if (UsageParser.isAccountLog(path)) {
+          // 계정 로그는 끝부분만 읽어 마지막 로그인 계정을 찾습니다.
+          agg.addAccountLog(await file.slice(Math.max(0, file.size - ACCOUNT_TAIL)).text());
+          done += file.size;
+          continue;
+        }
         const dec = new TextDecoder();
         let buf = '', skipping = false;
         for await (const value of chunks(file)) {
@@ -308,6 +321,184 @@
     if (r.oversized) bits.push(`너무 긴 기록 ${r.oversized}줄을 건너뛰었어요`);
     if (r.skipped) bits.push(`읽을 수 없는 기록 ${r.skipped}줄을 건너뛰었어요`);
     return bits.join(', ');
+  };
+
+  /* ---------- 폴더 연결(실시간) ---------- */
+  // Chrome·Edge에서는 폴더를 "연결"해 두고, 1분마다 새로 쓰인 줄만 더 읽습니다.
+  // 연결한 폴더 권한은 메모리에만 두고 어디에도 저장하지 않습니다. 잠그거나 페이지를 닫으면 사라집니다.
+  // (같은 github.io 주소를 쓰는 다른 사이트가 저장해 둔 권한을 꺼내 쓰지 못하게 하려는 것입니다.)
+  const canLink = typeof window.showDirectoryPicker === 'function';
+  // 기록이 없는, 크기만 큰 폴더는 들어가지 않습니다.
+  const SKIP_DIRS = new Set(['chunks', 'media_cas', 'cache', 'node_modules', '.git', 'file-history', 'shell-snapshots', 'plugins',
+    'telemetry', 'backups', 'session-env', 'vendor_imports', 'generated_images', 'sqlite', 'tmp', '.tmp', 'crashes', 'updater',
+    'builtin', 'skills', 'conversations', 'implicit', 'presence', 'computer-use', 'visualizations', 'node_repl', 'uploads']);
+  const newLive = (roots) => ({ roots: roots || [], files: new Map(), agg: UsageParser.createAggregator(), timer: 0, running: false, at: 0, error: '' });
+  let live = null;          // 대시보드에 연결된 폴더
+  let pickedRoots = [];     // 등록 화면에서 연결한 폴더
+  // prefix: 이름이 같은 다른 폴더를 둘 연결해도 섞이지 않도록 폴더마다 붙이는 번호
+  const walkRoot = async (root, out, prefix) => {
+    const go = async (dir, prefix, depth) => {
+      for await (const [name, h] of dir.entries()) {
+        const path = `${prefix}/${name}`;
+        if (h.kind === 'directory') {
+          if (depth < 12 && !SKIP_DIRS.has(name.toLowerCase())) await go(h, path, depth + 1);
+        } else if (/\.jsonl$/i.test(name) || UsageParser.isAccountLog(path)) {
+          out.push({ handle: h, path });
+        }
+      }
+    };
+    await go(root, (prefix || '') + root.name, 0);
+    return out;
+  };
+  const joinBytes = (a, b) => {
+    if (!a || !a.length) return b;
+    const c = new Uint8Array(a.length + b.length);
+    c.set(a); c.set(b, a.length);
+    return c;
+  };
+  // from 바이트부터 읽어 완성된 줄마다 onLine을 부르고, 마지막 줄바꿈 다음 위치를 돌려줍니다.
+  // 아직 쓰이는 중인 마지막 줄은 다음에 다시 읽습니다. 줄바꿈은 UTF-8 글자 안에 나오지 않으므로 거기서 자르면 글자가 깨지지 않습니다.
+  // prevTail: 지난번에 줄바꿈 없이 끝나 이미 읽은 마지막 줄. 그 줄이 다시 나오면 두 번 세지 않습니다.
+  const readLines = async (file, from, onLineRaw, onBytes, prevTail) => {
+    let pos = from, offset = from, carry = null, skipping = false, firstLine = true, tail = '', tailRaw = null;
+    const oversized = []; // 너무 긴 줄이 시작하는 위치(같은 줄을 두 번 세지 않도록 위치로 기억)
+    const onLine = (line) => {
+      const again = firstLine && prevTail && line.trim() === prevTail;
+      firstLine = false;
+      if (!again) onLineRaw(line);
+    };
+    const dec = new TextDecoder();
+    while (pos < file.size) {
+      const part = file.slice(pos, Math.min(file.size, pos + CHUNK));
+      let buf = new Uint8Array(part.arrayBuffer ? await part.arrayBuffer() : await new Response(part).arrayBuffer());
+      const at = pos;
+      pos += buf.length;
+      onBytes(buf.length);
+      let begin = 0;
+      if (skipping) {
+        const nl = buf.indexOf(10);
+        if (nl === -1) continue;
+        skipping = false;
+        begin = nl + 1;
+        offset = at + begin;
+      }
+      const last = buf.lastIndexOf(10);
+      if (last < begin) {
+        carry = joinBytes(carry, buf.subarray(begin));
+      } else {
+        const text = dec.decode(joinBytes(carry, buf.subarray(begin, last)));
+        carry = buf.slice(last + 1);
+        offset = at + last + 1;
+        for (const line of text.split('\n')) onLine(line);
+      }
+      if (carry && carry.length > MAX_LINE) { carry = null; skipping = true; oversized.push(offset); }
+      buf = null;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    // 줄바꿈 없이 끝난 줄이 완성된 기록처럼 보이면 읽어 두되, 위치는 그 줄 앞에 둡니다.
+    if (carry && carry.length && !skipping) {
+      const t = dec.decode(carry).trim();
+      let whole = false;
+      if (t[0] === '{' && t[t.length - 1] === '}') { try { JSON.parse(t); whole = true; } catch (e) { /* 아직 쓰는 중 */ } }
+      if (whole) { onLine(t); tail = t; tailRaw = carry; }
+    }
+    return { offset, oversized, tail, tailRaw };
+  };
+  // 연결한 폴더에서 바뀐 파일만, 지난번에 읽은 곳부터 읽습니다.
+  const CHECK = 256; // 지난번에 읽은 끝부분을 이만큼 기억해 두었다가, 파일이 통째로 바뀌었는지 봅니다.
+  const bytesAt = async (file, from, to) => {
+    const part = file.slice(Math.max(0, from), to);
+    return new Uint8Array(part.arrayBuffer ? await part.arrayBuffer() : await new Response(part).arrayBuffer());
+  };
+  const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const scanLive = async (L, onProgress, isCurrent) => {
+    const found = [];
+    for (let i = 0; i < L.roots.length; i++) await walkRoot(L.roots[i], found, `${i}~/`);
+    if (!isCurrent()) return null;
+    const work = [];
+    let failed = 0;
+    const logs = UsageParser.pickLogs(found);
+    // 전에 읽은 파일이 없어졌으면(지웠거나 이름을 바꿈) 처음부터 다시 셉니다. 이름만 바뀐 파일을 두 번 세지 않기 위해서입니다.
+    const present = new Set(logs.map((e) => e.path));
+    for (const k of L.files.keys()) if (!present.has(k)) return { rebuild: true };
+    for (const e of logs) {
+      let file;
+      try { file = await e.handle.getFile(); } catch (ex) { if (ex && ex.name === 'NotAllowedError') throw ex; failed++; continue; }
+      const st = L.files.get(e.path);
+      if (st && st.size === file.size && st.mtime === file.lastModified) continue;
+      // 파일이 줄었거나, 지난번에 읽은 끝부분이 달라졌으면(지웠다 다시 쓴 경우) 처음부터 다시 셉니다.
+      if (st && file.size < st.offset) return { rebuild: true };
+      if (st && st.check && !sameBytes(await bytesAt(file, st.offset - st.check.length, st.offset), st.check)) return { rebuild: true };
+      if (st && st.head && !sameBytes(await bytesAt(file, 0, st.head.length), st.head)) return { rebuild: true };
+      // 줄바꿈 없이 끝나 이미 읽어 둔 마지막 줄이 다른 내용으로 바뀌었어도 처음부터 다시 셉니다.
+      if (st && st.tailRaw && !sameBytes(await bytesAt(file, st.offset, st.offset + st.tailRaw.length), st.tailRaw)) return { rebuild: true };
+      work.push({ path: e.path, file, from: st ? st.offset : 0, tail: st ? st.tail : '', tailRaw: st ? st.tailRaw : null });
+    }
+    // 읽지 못한 파일이 있으면 지금까지 읽은 것도 믿지 않고, 다음에 처음부터 다시 읽습니다.
+    if (failed) return { broken: true, failed };
+    const totalBytes = work.reduce((a, w) => a + (w.file.size - w.from), 0) || 1;
+    let done = 0, lastYield = performance.now();
+    for (const w of work) {
+      if (!isCurrent()) return null;
+      try {
+        if (UsageParser.isAccountLog(w.path)) {
+          L.agg.addAccountLog(await w.file.slice(Math.max(0, w.file.size - ACCOUNT_TAIL)).text());
+          done += w.file.size - w.from;
+          L.files.set(w.path, { offset: w.file.size, size: w.file.size, mtime: w.file.lastModified });
+          continue;
+        }
+        const r = await readLines(w.file, w.from, (line) => L.agg.addLine(line, w.path), (n) => {
+          done += n;
+          if (performance.now() - lastYield > 120) { lastYield = performance.now(); onProgress(done / totalBytes, done, totalBytes); }
+        }, w.tail);
+        L.big = L.big || new Set();
+        r.oversized.forEach((o) => L.big.add(`${w.path}@${o}`));
+        L.oversized = L.big.size;
+        // 끝 줄을 이미 읽었고 그 뒤로 아무것도 안 붙었으면, 다음에도 그 줄은 다시 세지 않도록 기억합니다.
+        L.files.set(w.path, {
+          offset: r.offset, size: w.file.size, mtime: w.file.lastModified,
+          tail: r.tail || (r.offset === w.from ? w.tail : ''),
+          tailRaw: r.tailRaw || (r.offset === w.from ? w.tailRaw : null),
+          check: await bytesAt(w.file, r.offset - CHECK, r.offset),
+          head: await bytesAt(w.file, 0, Math.min(CHECK, r.offset)),
+        });
+      } catch (ex) {
+        L.broken = true; // 권한이 끊긴 경우도 일부만 더해졌을 수 있으므로 다음에 처음부터 다시 읽습니다.
+        if (ex && ex.name === 'NotAllowedError') throw ex;
+        // 파일을 읽다 만 경우: 일부만 더해졌을 수 있으므로 이번 결과는 버리고 다음에 처음부터 다시 읽습니다.
+        return { broken: true, failed: 1 };
+      }
+    }
+    onProgress(1, totalBytes, totalBytes);
+    return { changed: work.length > 0, failed: 0, oversized: L.oversized || 0, skipped: L.agg.skippedLines() };
+  };
+  // 처음부터 다시 읽으면, 등록 때 받아들인 "읽을 수 없는 줄"도 다시 확인받아야 합니다.
+  const resetLive = (L) => { L.agg = UsageParser.createAggregator(); L.files.clear(); L.broken = false; L.oversized = 0; L.big = new Set(); L.okSkipped = 0; L.okOversized = 0; };
+  const scanLiveFully = async (L, onProgress, isCurrent) => {
+    if (L.broken) resetLive(L);
+    let r = await scanLive(L, onProgress, isCurrent);
+    if (r && r.rebuild) {
+      resetLive(L);
+      r = await scanLive(L, onProgress, isCurrent);
+    }
+    if (!r) return null;
+    if (r.rebuild) return { broken: true, failed: 0 };
+    if (r.broken) L.broken = true;
+    return r;
+  };
+  const pickRoot = async () => {
+    try {
+      return await window.showDirectoryPicker({ mode: 'read' });
+    } catch (ex) {
+      if (ex && ex.name === 'AbortError') return null;
+      throw ex;
+    }
+  };
+  // 같은 폴더를 두 번 연결하지 않습니다.
+  const addRoot = async (list, h) => {
+    for (const r of list) if (await r.isSameEntry(h)) return false;
+    list.push(h);
+    return true;
   };
 
   /* ---------- 잠금 화면 ---------- */
@@ -446,8 +637,8 @@
     if (busy) return;
     const p = getProfile(selectedId);
     if (!p) return;
-    const ok = window.confirm(`비밀번호는 되찾을 방법이 없습니다.\n“${p.name}” 프로필을 지우고 다시 등록할까요? 지운 데이터는 되돌릴 수 없습니다.`);
-    if (!ok) return;
+    const ok = await askConfirm(`비밀번호는 되찾을 방법이 없습니다.\n“${p.name}” 프로필을 지우고 다시 등록할까요? 지운 데이터는 되돌릴 수 없습니다.`, '지우고 다시 등록');
+    if (!ok || !getProfile(p.id)) return;
     epoch++;
     await removeProfile(p.id);
     selectedId = null;
@@ -464,8 +655,10 @@
   // 폴더를 여러 번 추가할 수 있게 경로 기준으로 모읍니다.
   const addPicked = (list) => {
     const found = logsOf(list);
-    const seen = new Set(pickedFiles.map((e) => e.path));
-    found.forEach((e) => { if (!seen.has(e.path)) { pickedFiles.push(e); seen.add(e.path); } });
+    // 같은 파일을 두 번 고른 것만 하나로 칩니다. 다른 곳의 같은 이름 폴더는 크기·수정 시각이 달라 따로 남습니다.
+    const idOf = (e) => `${e.path}|${e.file.size}|${e.file.lastModified}`;
+    const seen = new Set(pickedFiles.map(idOf));
+    found.forEach((e) => { const k = idOf(e); if (!seen.has(k)) { pickedFiles.push(e); seen.add(k); } });
     const total = pickedFiles.reduce((a, e) => a + e.file.size, 0);
     $('picked').textContent = pickedFiles.length
       ? `${describe(pickedFiles)} · ${mb(total)}${found.length ? '' : ' (방금 고른 폴더에는 기록 파일이 없어요)'}`
@@ -482,31 +675,77 @@
     $('reg-cancel').hidden = loadDB().profiles.length === 0;
     $('reg-name').focus();
   };
+  // Chrome·Edge는 폴더를 "연결"해서 등록한 뒤에도 그대로 실시간으로 이어 읽습니다. 그 밖의 브라우저는 폴더 고르기로 읽습니다.
+  const linkForRegister = async (handles) => {
+    const my = pickGen;
+    $('picked').textContent = '파일을 찾는 중…';
+    try {
+      const entries = [], roots = [];
+      for (const h of handles) {
+        const before = entries.length;
+        for (const e of await walkRoot(h, [])) {
+          try { entries.push({ file: await e.handle.getFile(), path: e.path, handle: e.handle }); } catch (ex) { /* 읽을 수 없는 파일은 건너뜁니다 */ }
+        }
+        if (logsOf(entries.slice(before)).length) roots.push(h);
+      }
+      if (my !== pickGen || busy || $('screen-register').hidden) return;
+      for (const h of roots) await addRoot(pickedRoots, h);
+      addPicked(entries);
+    } catch (ex) {
+      if (my === pickGen) $('picked').textContent = '폴더를 읽지 못했어요. 다시 골라 주세요.';
+    }
+  };
+  const pickForRegister = async () => {
+    if (busy) return;
+    if (!canLink) { $('reg-files').click(); return; }
+    let h;
+    try {
+      h = await pickRoot();
+    } catch (ex) {
+      // 폴더 연결이 막힌 창(앱 안 미리보기 등)에서는 예전 방식으로 고르도록 안내합니다.
+      $('picked').textContent = '이 창에서는 폴더 연결이 막혀 있어요. 아래 “다른 방법으로 고르기”를 눌러 주세요.';
+      $('btn-pick-legacy').hidden = false;
+      return;
+    }
+    if (h) await linkForRegister([h]);
+  };
   const drop = $('drop');
-  drop.addEventListener('click', () => $('reg-files').click());
-  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('reg-files').click(); } });
+  drop.addEventListener('click', pickForRegister);
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickForRegister(); } });
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', async (e) => {
     e.preventDefault();
     drop.classList.remove('over');
     if (busy) return;
+    // 끌어 놓은 항목은 이벤트가 끝나면 사라지므로 여기서 바로 모두 받아 둡니다.
+    const items = [...e.dataTransfer.items].filter((i) => i.kind === 'file');
+    const handleJobs = canLink ? items.map((i) => (i.getAsFileSystemHandle ? i.getAsFileSystemHandle() : null)) : [];
+    const entries = items.map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+    // Chrome·Edge에서 폴더를 끌어 놓으면 "연결"로 받아 실시간으로도 이어 읽습니다.
+    if (handleJobs.length && handleJobs.every(Boolean)) {
+      try {
+        const handles = await Promise.all(handleJobs);
+        if (handles.every((h) => h && h.kind === 'directory')) { await linkForRegister(handles); return; }
+      } catch (ex) { /* 아래 방식으로 읽습니다 */ }
+    }
     // 폴더를 훑는 사이 취소하거나 화면을 떠나면 결과를 버립니다.
     const my = pickGen;
     $('picked').textContent = '파일을 찾는 중…';
     try {
-      const found = await filesFromDrop(e.dataTransfer);
+      const found = await filesFromDrop(entries);
       if (my === pickGen && !busy && !$('screen-register').hidden) addPicked(found);
     } catch (ex) {
       if (my === pickGen) $('picked').textContent = '폴더를 읽지 못했어요. 눌러서 골라 주세요.';
     }
   });
+  $('btn-pick-legacy').addEventListener('click', () => { if (!busy) $('reg-files').click(); });
   $('reg-files').addEventListener('change', (e) => {
     if (busy) { e.target.value = ''; return; }
     addPicked([...e.target.files].map((f) => entryOf(f)));
     e.target.value = ''; // 고른 파일 목록을 입력칸에 남겨 두지 않습니다.
   });
-  $('btn-clear-picked').addEventListener('click', () => { if (!busy) { pickGen++; pickedFiles = []; addPicked([]); } });
+  $('btn-clear-picked').addEventListener('click', () => { if (!busy) { pickGen++; pickedFiles = []; pickedRoots = []; addPicked([]); } });
   bindMeter($('reg-pw'), $('meter'), $('meter-text'));
   $('reg-cancel').addEventListener('click', () => {
     epoch++;          // 진행 중인 등록 결과를 버립니다.
@@ -535,15 +774,26 @@
     err.textContent = '';
     const my = ++epoch;
     const files = pickedFiles.slice();
+    // 모두 연결한 폴더에서 고른 것이면, 같은 방식으로 읽어 등록 뒤에도 이어서 읽습니다.
+    const linked = pickedRoots.length > 0 && files.every((f) => f.handle) ? newLive(pickedRoots.slice()) : null;
     setBusy(true);
     $('reg-cancel').disabled = false; // 등록 중에도 취소는 할 수 있습니다.
     $('reg-progress').hidden = false;
     try {
-      const result = await parseFiles(files, progress('reg-bar', 'reg-status'), () => stillValid(my));
+      let result;
+      if (linked) {
+        const r = await scanLiveFully(linked, progress('reg-bar', 'reg-status'), () => stillValid(my));
+        if (r && r.broken) throw new Error('기록을 읽는 사이 파일이 바뀌었거나 읽지 못한 파일이 있어요. 잠시 뒤 다시 등록해 주세요.');
+        result = r && { data: linked.agg.finish(), failed: r.failed, oversized: r.oversized, skipped: r.skipped };
+        if (result) { linked.okSkipped = r.skipped; linked.okOversized = r.oversized; } // 등록할 때 확인한 만큼은 받아들입니다.
+      } else {
+        result = await parseFiles(files, progress('reg-bar', 'reg-status'), () => stillValid(my));
+      }
       if (!stillValid(my) || !result) return;
-      if (!result.data) throw new Error('이 폴더의 기록에서 사용량을 찾지 못했어요. ~/.claude/projects 폴더가 맞는지 확인해 주세요.');
+      if (!result.data) throw new Error('이 폴더의 기록에서 사용량을 찾지 못했어요. 안내한 기록 폴더가 맞는지 확인해 주세요.');
       const warn = partialWarning(result);
-      if (warn && !window.confirm(`${warn}. 읽은 것만으로 저장할까요?`)) { err.textContent = warn; return; }
+      if (warn && !(await askConfirm(`${warn}. 읽은 것만으로 저장할까요?`, '저장'))) { if (stillValid(my)) err.textContent = warn; return; }
+      if (!stillValid(my)) return;
       $('reg-status').textContent = '암호화하는 중…';
       const id = newId();
       const { key, fields } = await newSealed(pw, id, result.data);
@@ -554,12 +804,29 @@
       if (!stillValid(my)) return;
       clearSensitiveInputs();
       openDash(profile, key, result.data);
+      if (linked) startLive(linked);
     } catch (ex) {
       if (stillValid(my)) err.textContent = ex && ex.name === 'QuotaExceededError' ? '브라우저 저장 공간이 부족해요.' : (ex.message || '기록을 읽지 못했어요.');
     } finally {
       if (stillValid(my)) { setBusy(false); $('reg-progress').hidden = true; }
     }
   });
+
+  /* ---------- 확인 대화상자 ---------- */
+  // window.confirm은 화면을 멈춰 자동 잠금이 못 돌기 때문에 페이지 안 대화상자로 묻습니다. 잠그면 "아니요"로 닫힙니다.
+  let confirmDone = null;
+  const askConfirm = (message, yes) => new Promise((resolve) => {
+    if (confirmDone) confirmDone(false);
+    confirmDone = (v) => { confirmDone = null; const d = $('dlg-confirm'); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } resolve(v); };
+    $('confirm-text').textContent = message;
+    $('confirm-yes').textContent = yes || '계속';
+    const d = $('dlg-confirm');
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    $('confirm-no').focus();
+  });
+  $('confirm-yes').addEventListener('click', () => { if (confirmDone) confirmDone(true); });
+  $('confirm-no').addEventListener('click', () => { if (confirmDone) confirmDone(false); });
+  $('dlg-confirm').addEventListener('cancel', (e) => { e.preventDefault(); if (confirmDone) confirmDone(false); });
 
   /* ---------- 대시보드 ---------- */
   const openDash = (profile, key, data) => {
@@ -576,9 +843,11 @@
     $('who').textContent = profile.name;
     show('screen-dash');
     render();
+    renderLive();
   };
   const lock = (why) => {
     epoch++;          // 진행 중인 작업 결과를 모두 버립니다.
+    stopLive();       // 연결한 폴더 권한과 읽어 둔 기록도 버립니다.
     setBusy(false);
     state.profile = null;
     state.rev = 0;
@@ -591,6 +860,8 @@
     $('btn-more').hidden = true;
     $('btn-more').textContent = '';
     if ($('dlg-password').open) $('dlg-password').close();
+    closeAccount();
+    if (confirmDone) confirmDone(false);
     $('form-password').reset();
     clearSensitiveInputs();
     notice(why || '');
@@ -688,6 +959,68 @@
     items.forEach((t, i) => { if (i) box.append(document.createTextNode(' · ')); box.append(el('span', 'kv', t)); });
     return box;
   };
+  // 계정은 앞 몇 글자만 저장돼 있습니다. 나머지는 흐리게 가린 자리만 보여 줍니다.
+  const accountChip = (x) => {
+    if (x.account) {
+      const chip = el('span', 'acct');
+      chip.setAttribute('aria-label', `계정 ${x.account}로 시작`);
+      chip.append(document.createTextNode(x.account), el('span', 'acct-blur', 'xxxxxxx'));
+      chip.lastChild.setAttribute('aria-hidden', 'true');
+      return chip;
+    }
+    const b = el('button', 'link acct-add', '계정 넣기');
+    b.type = 'button';
+    b.addEventListener('click', () => setAccount(x.tool));
+    return b;
+  };
+  // 계정 넣기: 화면을 멈추는 window.prompt 대신 페이지 안 대화상자를 씁니다(잠글 때 함께 닫힘).
+  let accountTool = null;
+  const setAccount = (tool) => {
+    if (busy || !state.key || !state.data) return;
+    accountTool = tool;
+    $('acct-tool').textContent = toolName(tool);
+    $('acct-input').value = '';
+    $('acct-err').textContent = '';
+    const d = $('dlg-account');
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    $('acct-input').focus();
+  };
+  const closeAccount = () => {
+    const d = $('dlg-account');
+    $('acct-input').value = '';
+    accountTool = null;
+    if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
+  };
+  $('acct-cancel').addEventListener('click', closeAccount);
+  $('form-account').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const tool = accountTool;
+    const shown = UsageParser.maskAccount($('acct-input').value);
+    $('acct-input').value = '';
+    if (!tool || busy || !state.key || !state.data) return closeAccount();
+    if (!shown) { $('acct-err').textContent = '계정 이름을 적어 주세요.'; return; }
+    const my = epoch, id = state.profile.id, key = state.key, rev = state.rev;
+    const base = UsageParser.normalize(state.data);
+    if (!base.tools[tool]) return closeAccount();
+    const next = Object.assign({}, base, { tools: Object.assign({}, base.tools, { [tool]: Object.assign({}, base.tools[tool], { account: shown }) }) });
+    setBusy(true);
+    try {
+      const sealed = await encrypt(key, id, next);
+      if (!stillValid(my)) return;
+      const p = await updateSealed(id, rev, sealed, () => stillValid(my));
+      if (!stillValid(my)) return;
+      state.profile = p; state.rev = p.rev; state.data = next; state.view = UsageParser.combine(next);
+      closeAccount();
+      render();
+    } catch (ex) {
+      if (!stillValid(my) || ex instanceof CancelledError) return;
+      if (ex instanceof StaleError && ownChange(id)) $('acct-err').textContent = '실시간 반영과 겹쳐 저장하지 않았어요. 한 번 더 해 주세요.';
+      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      else $('acct-err').textContent = '계정을 저장하지 못했어요.';
+    } finally {
+      if (stillValid(my)) setBusy(false);
+    }
+  });
   const renderTools = (tools, T) => {
     const ul = $('tools');
     ul.textContent = '';
@@ -698,12 +1031,21 @@
       const fill = el('i');
       fill.style.width = `${(x.total / total) * 100}%`;
       track.appendChild(fill);
+      const name = el('span', 'model-name tool-name', x.name);
+      name.append(accountChip(x));
       li.append(
-        el('span', 'model-name tool-name', x.name),
+        name,
         el('span', 'model-share', pct(x.total / total)),
         track,
         meta([`${dot(x.first)} – ${dot(x.last)}`, `세션 ${int(x.sessions)}`, `메시지 ${int(x.prompts)}`, `출력 ${short(x.output)}`, `총 ${short(x.total)}`]),
       );
+      // 어디서 썼는지(앱·CLI·IDE…)별 비중
+      if (x.surfaces.length) {
+        const via = meta(x.surfaces.map((v) => `${UsageParser.VIA_NAME[v.via] || v.via} ${pct(x.total ? v.total / x.total : 0)}`));
+        via.classList.add('via');
+        via.title = x.surfaces.map((v) => `${UsageParser.VIA_NAME[v.via] || v.via}: 세션 ${int(v.sessions)} · 호출 ${int(v.api_calls)} · 출력 ${short(v.output)}`).join('\n');
+        li.append(via);
+      }
       ul.appendChild(li);
     }
   };
@@ -901,6 +1243,130 @@
     }).observe($('screen-dash'));
   }
 
+  // 실시간 갱신이 이 탭에서 먼저 저장한 경우인지 봅니다. 그때는 잠그지 않고 다시 해 달라고만 합니다.
+  const ownChange = (id) => {
+    const p = getProfile(id);
+    return !!(p && state.profile && p.id === state.profile.id && (p.rev || 0) === state.rev && p.iv === state.profile.iv);
+  };
+
+  /* ---------- 실시간 반영 ---------- */
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  const renderLive = () => {
+    const btn = $('btn-live'), box = $('live');
+    btn.hidden = !canLink || !state.key;
+    btn.textContent = live ? '폴더 더 연결' : '실시간 연결';
+    box.hidden = !live;
+    if (!live) { $('live-text').textContent = ''; return; }
+    const names = live.roots.map((r) => r.name).join(', ');
+    $('live-text').textContent = live.error
+      || (live.progress ? live.progress
+        : `실시간 · ${names} · ${live.at ? `${hhmm(live.at)} 확인` : '확인 중'} · 1분마다 새 기록을 더합니다`);
+    box.classList.toggle('paused', !!live.error);
+  };
+  const schedule = () => {
+    if (!live) return;
+    clearTimeout(live.timer);
+    live.timer = setTimeout(liveTick, LIVE_MS);
+  };
+  function stopLive() {
+    if (live) clearTimeout(live.timer);
+    live = null;
+    renderLive();
+  }
+  function startLive(L) {
+    stopLive();
+    live = L;
+    L.at = Date.now();
+    L.seenRoots = L.roots.length;
+    renderLive();
+    schedule();
+  }
+  const sameData = (a, b) => JSON.stringify(Object.assign({}, a, { generatedAt: 0 })) === JSON.stringify(Object.assign({}, b, { generatedAt: 0 }));
+  async function liveTick() {
+    const L = live;
+    if (!L || L.running) return;
+    // 다른 작업 중이거나 잠겨 있으면 다음 차례로 미룹니다.
+    if (busy || !state.key || !state.profile) { schedule(); return; }
+    const my = epoch, id = state.profile.id, key = state.key, rev = state.rev;
+    const current = () => stillValid(my) && live === L;
+    L.running = true;
+    try {
+      const first = L.files.size === 0 || L.roots.length !== L.seenRoots;
+      const r = await scanLiveFully(L, (ratio) => {
+        if (first) { L.progress = `새로 연결한 폴더를 읽는 중 ${Math.round(ratio * 100)}%`; renderLive(); }
+      }, current);
+      L.progress = '';
+      if (!current() || !r) return;
+      if (r.broken) { L.error = '읽지 못한 파일이 있어 이번에는 반영하지 않았어요. 1분 뒤 처음부터 다시 읽습니다.'; return; }
+      L.seenRoots = L.roots.length;
+      L.at = Date.now();
+      if (r.oversized > (L.okOversized || 0) || r.skipped > (L.okSkipped || 0)) {
+        // 읽지 못한 줄이 생기면 숫자가 빠질 수 있으므로 스스로 저장하지 않습니다.
+        L.error = '읽을 수 없는 기록 줄이 있어 자동 반영을 멈췄어요. “기록 갱신”으로 확인해 주세요.';
+        return;
+      }
+      if (r.changed) L.dirty = true;
+      // 바뀐 것을 저장하기 전까지는 dirty로 남겨, 다음 차례에 다시 저장해 봅니다.
+      if (!L.dirty) { L.error = ''; return; }
+      if (busy) return;
+      const fresh = L.agg.finish();
+      if (!fresh) { L.dirty = false; return; }
+      const plan = UsageParser.mergePlan(state.data, fresh);
+      if (plan.shrunk.length || plan.dropped.length) {
+        // 기록이 줄어드는 경우는 스스로 바꾸지 않고, 직접 "기록 갱신"으로 확인하게 합니다.
+        L.error = '연결한 폴더의 기록이 저장된 것보다 적어 자동 반영을 멈췄어요. “기록 갱신”으로 확인해 주세요.';
+        return;
+      }
+      if (sameData(state.data, plan.merged)) { L.dirty = false; L.error = ''; return; }
+      const sealed = await encrypt(key, id, plan.merged);
+      if (!current() || busy) return;
+      const p = await updateSealed(id, rev, sealed, () => current() && !busy);
+      if (!current()) return;
+      L.dirty = false;
+      L.error = '';
+      state.profile = p;
+      state.rev = p.rev;
+      state.data = plan.merged;
+      state.view = UsageParser.combine(plan.merged);
+      render();
+    } catch (ex) {
+      if (!current() || ex instanceof CancelledError) return;
+      if (ex instanceof StaleError) {
+        if (!ownChange(id)) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      } else if (ex && (ex.name === 'NotAllowedError' || ex.name === 'NotFoundError')) {
+        L.error = '폴더 연결이 끊겼어요. “실시간 연결”로 다시 연결해 주세요.';
+      } else {
+        L.error = '새 기록을 저장하지 못했어요. 1분 뒤에 다시 해 봅니다.';
+      }
+    } finally {
+      L.running = false;
+      L.progress = '';
+      if (live === L) { renderLive(); schedule(); }
+    }
+  }
+  $('btn-live').addEventListener('click', async () => {
+    if (!state.key || busy || !state.profile) return;
+    // 폴더를 고르는 사이 잠그거나 다른 프로필을 열었으면 연결하지 않습니다.
+    const my = epoch, id = state.profile.id;
+    const same = () => stillValid(my) && !!state.key && !!state.profile && state.profile.id === id;
+    let h;
+    try { h = await pickRoot(); } catch (ex) { if (same()) notice('이 창에서는 폴더를 연결할 수 없어요. 같은 주소를 Chrome이나 Edge에서 열어 주세요.'); return; }
+    if (!h || !same()) return;
+    const L = live || newLive();
+    if (!(await addRoot(L.roots, h))) { notice('이미 연결한 폴더예요.'); return; }
+    if (!same()) return;
+    if (live !== L) { stopLive(); live = L; }
+    notice('');
+    renderLive();
+    clearTimeout(L.timer);
+    liveTick();
+  });
+  $('btn-live-off').addEventListener('click', () => {
+    if (!live) return;
+    stopLive();
+    notice('실시간 연결을 껐습니다. 저장된 내용은 그대로입니다.');
+  });
+
   /* ---------- 기록 갱신 ---------- */
   $('btn-refresh').addEventListener('click', () => { if (!busy) $('refresh-files').click(); });
   $('refresh-files').addEventListener('change', async (e) => {
@@ -916,29 +1382,35 @@
       if (!stillValid(my) || !result) return;
       if (!result.data) { notice('이 폴더의 기록에서 사용량을 찾지 못했어요. 저장된 내용은 그대로입니다.'); return; }
       const warn = partialWarning(result);
-      if (warn && !window.confirm(`${warn}. 읽은 것만으로 지금 저장된 내용을 바꿀까요?`)) { notice(`${warn}. 저장된 내용은 그대로입니다.`); return; }
+      if (warn && !(await askConfirm(`${warn}. 읽은 것만으로 지금 저장된 내용을 바꿀까요?`, '바꾸기'))) { if (stillValid(my)) notice(`${warn}. 저장된 내용은 그대로입니다.`); return; }
+      if (!stillValid(my)) return;
       // 이번에 읽은 도구만 바꾸고 나머지 도구는 그대로 둡니다.
       const plan = UsageParser.mergePlan(state.data, result.data);
       const asks = [];
       plan.shrunk.forEach((x) => asks.push(`${toolName(x.tool)} 호출 수가 ${int(x.before)}회에서 ${int(x.after)}회로 줄어듭니다. 고른 폴더가 전체 기록 폴더가 맞는지 확인해 주세요.`));
       if (plan.dropped.length) asks.push(`이 컴퓨터의 시간대(${result.data.timeZone})가 저장할 때와 달라, ${plan.dropped.map(toolName).join(', ')} 기록은 빼고 저장합니다. 그 도구 폴더도 다시 골라 주세요.`);
-      if (asks.length && !window.confirm(`${asks.join('\n')}\n\n이대로 바꿀까요?`)) { notice('저장된 내용은 그대로입니다.'); return; }
+      if (asks.length && !(await askConfirm(`${asks.join('\n')}\n\n이대로 바꿀까요?`, '바꾸기'))) { if (stillValid(my)) notice('저장된 내용은 그대로입니다.'); return; }
       if (!stillValid(my)) return;
       const merged = plan.merged;
       const replaced = Object.keys(result.data.tools).map(toolName).join(', ');
       const sealed = await encrypt(key, id, merged);
       if (!stillValid(my)) return;
-      const p = await updateSealed(id, rev, sealed);
+      const p = await updateSealed(id, rev, sealed, () => stillValid(my));
       if (!stillValid(my)) return;
       state.profile = p;
       state.rev = p.rev;
       state.data = merged;
       state.view = UsageParser.combine(merged);
       render();
-      notice(`${replaced} 기록을 새로 읽어 다시 잠가 두었습니다.`);
+      // 직접 고른 폴더로 바꿨으니, 예전 연결로 덮어쓰지 않도록 실시간 연결을 끕니다.
+      const wasLive = !!live;
+      stopLive();
+      notice(`${replaced} 기록을 새로 읽어 다시 잠가 두었습니다.${wasLive ? ' 실시간 연결은 껐으니 필요하면 다시 연결해 주세요.' : ''}`);
     } catch (ex) {
       if (!stillValid(my)) return;
-      if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      if (ex instanceof CancelledError) return;
+      if (ex instanceof StaleError && ownChange(id)) notice('실시간 반영과 겹쳐 저장하지 않았어요. 한 번 더 해 주세요.');
+      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
       else notice('기록을 다시 읽지 못했어요. 저장된 내용은 그대로입니다.');
     } finally {
       if (stillValid(my)) setBusy(false);
@@ -970,7 +1442,7 @@
     const err = $('pw-err');
     const my = epoch, id = state.profile.id, rev = state.rev, data = state.data;
     const p = getProfile(id);
-    if (!p || (p.rev || 0) !== rev) return lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+    if (!p || (p.rev || 0) !== rev || p.iv !== state.profile.iv) return lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
     const oldPw = $('pw-old').value, pw = $('pw-new').value, pw2 = $('pw-new2').value;
     if (strength(pw).score < 2) { err.textContent = '새 비밀번호가 너무 짧거나 쉬워요.'; return; }
     if (pw !== pw2) { err.textContent = '새 비밀번호 두 개가 서로 달라요.'; return; }
@@ -986,7 +1458,7 @@
       if (!stillValid(my)) return;
       const { key, fields } = await newSealed(pw, id, data);
       if (!stillValid(my)) return;
-      const saved = await updateSealed(id, rev, Object.assign(fields, { fails: 0, lockUntil: 0 }));
+      const saved = await updateSealed(id, rev, Object.assign(fields, { fails: 0, lockUntil: 0 }), () => stillValid(my));
       if (!stillValid(my)) return;
       state.profile = saved;
       state.rev = saved.rev;
@@ -995,7 +1467,9 @@
       notice('비밀번호를 바꿨습니다.');
     } catch (ex) {
       if (!stillValid(my)) return;
-      if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      if (ex instanceof CancelledError) return;
+      if (ex instanceof StaleError && ownChange(id)) err.textContent = '실시간 반영과 겹쳐 바꾸지 못했어요. 한 번 더 해 주세요.';
+      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
       else err.textContent = '비밀번호를 바꾸지 못했어요.';
     } finally {
       if (stillValid(my)) setBusy(false);
@@ -1004,8 +1478,9 @@
   $('btn-delete').addEventListener('click', async () => {
     if (busy || !state.profile) return;
     const name = state.profile.name;
-    if (!window.confirm(`“${name}” 프로필과 저장된 사용량을 지울까요? 되돌릴 수 없습니다.`)) return;
-    if (!state.profile) return;
+    const my = epoch, id = state.profile.id;
+    if (!(await askConfirm(`“${name}” 프로필과 저장된 사용량을 지울까요? 되돌릴 수 없습니다.`, '지우기'))) return;
+    if (!stillValid(my) || !state.profile || state.profile.id !== id) return;
     await removeProfile(state.profile.id);
     closeDialog();
     lock(`“${name}” 프로필을 지웠습니다.`);
@@ -1044,6 +1519,11 @@
   // 다른 페이지 안(iframe)에 넣어 띄우면 아예 동작하지 않습니다.
   if (window.top !== window.self) {
     document.body.textContent = '이 페이지는 다른 페이지 안에서 열 수 없습니다.';
+    return;
+  }
+  // 다른 페이지가 window.open으로 연 창이면, 그 페이지가 이 창의 코드를 바꿔 끼울 수 있어 동작하지 않습니다.
+  if (window.opener) {
+    document.body.textContent = '다른 페이지가 연 창에서는 동작하지 않습니다. 주소창에 주소를 직접 넣어 새 탭에서 열어 주세요.';
     return;
   }
   const missing = [];

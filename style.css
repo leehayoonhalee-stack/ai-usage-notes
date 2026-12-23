@@ -297,6 +297,22 @@ code { font-family: var(--mono); font-size: .9em; background: var(--paper-2); pa
 .paths { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 12px 0 6px; font-size: var(--fs-xs); }
 .paths dt { color: var(--ink-2); }
 .paths dd { margin: 0; overflow-wrap: anywhere; }
-#btn-clear-picked { margin-top: 8px; }
+#btn-clear-picked, #btn-pick-legacy { margin: 8px 16px 0 0; font-size: var(--fs-sm); }
 .model-meta .kv { white-space: nowrap; }
 .hint code { white-space: nowrap; }
+
+/* 실시간 연결 상태 */
+.live { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 0; font-size: var(--fs-xs); font-family: var(--mono); color: var(--ink-2); }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; animation: live-pulse 2.4s ease-in-out infinite; }
+.live.paused .live-dot { background: var(--ink-3); animation: none; }
+.live .link { margin-left: auto; font-family: inherit; }
+@keyframes live-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+
+/* 도구별 계정: 앞 몇 글자만 있고 나머지는 흐린 자리만 */
+.acct { margin-left: 10px; font-family: var(--mono); font-size: var(--fs-xs); font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.acct-blur { filter: blur(3.5px); user-select: none; letter-spacing: .02em; }
+.acct-add { margin-left: 10px; font-size: var(--fs-xs); font-weight: 400; }
+.model-meta.via { margin-top: 2px; color: var(--ink-3); }
+.paths dd small { margin-left: 8px; color: var(--ink-3); white-space: nowrap; }
+.confirm-text { margin: 0 0 20px; font-size: var(--fs-md); line-height: 1.6; white-space: pre-line; word-break: keep-all; }

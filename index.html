@@ -24,6 +24,7 @@
       </div>
       <nav class="top-actions" id="top-actions" hidden>
         <span class="who" id="who"></span>
+        <button class="link" type="button" id="btn-live" hidden>실시간 연결</button>
         <button class="link" type="button" id="btn-refresh">기록 갱신</button>
         <button class="link" type="button" id="btn-password">비밀번호 변경</button>
         <button class="pill" type="button" id="btn-lock">잠그기</button>
@@ -32,6 +33,7 @@
     </header>
 
     <p class="notice" id="notice" role="status" hidden></p>
+    <p class="live" id="live" role="status" hidden><i class="live-dot" aria-hidden="true"></i><span id="live-text"></span><button class="link" type="button" id="btn-live-off">끄기</button></p>
 
     <!-- 잠금 화면 -->
     <section class="screen" id="screen-lock" hidden>
@@ -87,14 +89,16 @@
                 <span class="drop-picked" id="picked"></span>
               </div>
               <button class="link" type="button" id="btn-clear-picked" hidden>고른 폴더 모두 비우기</button>
+              <button class="link" type="button" id="btn-pick-legacy" hidden>다른 방법으로 고르기 (실시간 없이)</button>
               <input type="file" id="reg-files" webkitdirectory multiple hidden>
               <dl class="paths" id="drop-help">
-                <dt>Claude Code</dt><dd><code>~/.claude/projects</code></dd>
-                <dt>Codex</dt><dd><code>~/.codex/sessions</code></dd>
-                <dt>Antigravity</dt><dd><code>~/.gemini/antigravity-cli</code></dd>
+                <dt>Claude Code</dt><dd><code>~/.claude/projects</code><small>CLI·앱·IDE 모두</small></dd>
+                <dt>Codex</dt><dd><code>~/.codex/sessions</code><small>CLI·앱·IDE 모두</small></dd>
+                <dt>Antigravity</dt><dd><code>~/.gemini/antigravity-cli</code><small>CLI</small></dd>
+                <dt>Antigravity 앱</dt><dd><code>~/.gemini/antigravity</code><small>설치한 경우만</small></dd>
               </dl>
               <p class="hint"><code>~</code>는 내 사용자 폴더입니다. Windows라면 <code>C:\Users\(이름)</code>이에요. Mac Finder에서 숨김 폴더가 안 보이면 ⌘⇧. 를 누르세요.</p>
-              <p class="hint">브라우저가 “업로드”라고 묻지만, 실제로는 이 페이지 안에서만 읽습니다.</p>
+              <p class="hint">브라우저가 “업로드”나 “파일 보기 허용”을 묻지만, 실제로는 이 페이지 안에서만 읽습니다. Chrome·Edge에서는 등록한 뒤에도 연 동안 1분마다 새 기록을 더합니다.</p>
             </div>
           </div>
           <div class="step">
@@ -156,7 +160,7 @@
         <header class="block-head">
           <span class="block-no">01</span>
           <h2>어떤 도구로</h2>
-          <p class="block-note">도구별 총 토큰 비중. 도구마다 캐시를 세는 방식이 달라 총량보다 출력 토큰을 함께 보는 게 공정합니다.</p>
+          <p class="block-note">도구별 총 토큰 비중과 앱·CLI별 비중. 도구마다 캐시를 세는 방식이 달라 총량보다 출력 토큰을 함께 보는 게 공정합니다.</p>
         </header>
         <ul class="models tools" id="tools"></ul>
       </section>
@@ -247,6 +251,29 @@
         <p>이 PC에 저장된 Claude Code·Codex·Antigravity 기록으로 집계했습니다. 웹·앱 채팅과 다른 기기 사용, 지워진 기록은 들어 있지 않습니다. 화면을 10분 동안 쓰지 않으면 자동으로 잠깁니다.</p>
       </footer>
     </section>
+
+    <dialog class="dialog" id="dlg-confirm" aria-labelledby="confirm-text">
+      <p class="eyebrow">Confirm</p>
+      <p class="confirm-text" id="confirm-text"></p>
+      <div class="row">
+        <button class="btn" type="button" id="confirm-yes">계속</button>
+        <button class="link" type="button" id="confirm-no">그만두기</button>
+      </div>
+    </dialog>
+
+    <dialog class="dialog" id="dlg-account" aria-labelledby="acct-title">
+      <form id="form-account" novalidate autocomplete="off">
+        <p class="eyebrow">Account</p>
+        <h2 id="acct-title"><span id="acct-tool"></span> 계정</h2>
+        <label class="field"><span class="field-label">로그인한 이메일이나 아이디</span><input type="text" id="acct-input" spellcheck="false" autocapitalize="off" maxlength="120"></label>
+        <p class="hint">앞 몇 글자만 남기고 나머지는 버린 뒤 암호화해 저장합니다.</p>
+        <p class="err" id="acct-err" role="alert"></p>
+        <div class="row">
+          <button class="btn" type="submit">저장</button>
+          <button class="link" type="button" id="acct-cancel">닫기</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog class="dialog" id="dlg-password">
       <form id="form-password" novalidate>
