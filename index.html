@@ -6,7 +6,7 @@
   <!-- 이 페이지는 어떤 서버와도 통신하지 않습니다(connect-src 'none'). -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
   <meta name="referrer" content="no-referrer">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark">
   <title>AI 코딩 사용량 노트</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2315140F'/%3E%3Crect x='7' y='17' width='4' height='8' fill='%23F2EEE5'/%3E%3Crect x='14' y='11' width='4' height='14' fill='%23F2EEE5'/%3E%3Crect x='21' y='6' width='4' height='19' fill='%23E5412B'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
@@ -25,7 +25,7 @@
       <nav class="top-actions" id="top-actions" hidden>
         <span class="who" id="who"></span>
         <button class="link" type="button" id="btn-live" hidden>실시간 연결</button>
-        <button class="link" type="button" id="btn-refresh">기록 갱신</button>
+        <button class="link" type="button" id="btn-refresh">다시 읽기</button>
         <button class="link" type="button" id="btn-password">비밀번호 변경</button>
         <button class="pill" type="button" id="btn-lock">잠그기</button>
         <input type="file" id="refresh-files" webkitdirectory multiple hidden>
@@ -39,9 +39,9 @@
     <section class="screen" id="screen-lock" hidden>
       <div class="split">
         <div class="split-l">
-          <p class="eyebrow">Locked</p>
-          <h1 class="display"><span class="line">기록은</span><span class="line">잠겨 있습니다.</span></h1>
-          <p class="body muted">이 브라우저에 저장된 사용량은 비밀번호로 암호화되어 있어, 비밀번호 없이는 아무도 열어볼 수 없습니다.</p>
+          <p class="eyebrow">잠금</p>
+          <h1 class="display"><span class="line">기록은</span><span class="line">잠겨 있어요.</span></h1>
+          <p class="body muted">이 브라우저에 저장된 사용량은 비밀번호로 암호화되어 있어, 비밀번호 없이는 아무도 열 수 없어요.</p>
         </div>
         <div class="split-r">
           <p class="label">프로필</p>
@@ -66,16 +66,16 @@
     <section class="screen" id="screen-register" hidden>
       <div class="split">
         <div class="split-l">
-          <p class="eyebrow">New profile</p>
-          <h1 class="display"><span class="line">올리는 건 쉽게,</span><span class="line">보는 건</span><span class="line"><em>비밀번호로.</em></span></h1>
-          <p class="body muted">Claude Code, Codex, Antigravity의 기록 폴더를 고르면 이 페이지가 브라우저 안에서 숫자만 뽑아 암호화해 둡니다. 기록 원문은 저장하지 않고, 어떤 서버로도 보내지 않습니다.</p>
+          <p class="eyebrow">새 프로필</p>
+          <h1 class="display"><span class="line">등록은 쉽게,</span><span class="line">보는 건</span><span class="line"><em>비밀번호로.</em></span></h1>
+          <p class="body muted">Claude Code, Codex, Antigravity의 기록 폴더를 고르면 브라우저 안에서 숫자만 뽑아 암호화해 저장해요. 원본 기록은 저장하지 않고, 어떤 서버로도 보내지 않아요.</p>
         </div>
         <form class="split-r steps" id="form-register" novalidate>
           <div class="step">
             <span class="step-no">01</span>
             <div class="step-body">
               <label class="step-title" for="reg-name">이름</label>
-              <p class="hint">잠금 화면 목록에 보이는 이름입니다. 이름만은 암호화되지 않아요.</p>
+              <p class="hint">잠금 화면 목록에 보이는 이름이에요. 이름만은 암호화되지 않아요.</p>
               <input class="input" id="reg-name" maxlength="30" autocomplete="off" placeholder="예: 내 노트북">
             </div>
           </div>
@@ -83,7 +83,7 @@
             <span class="step-no">02</span>
             <div class="step-body">
               <span class="step-title">기록 폴더</span>
-              <p class="hint">쓰는 도구의 폴더를 하나씩 추가하세요. 쓰지 않는 도구는 건너뛰면 됩니다.</p>
+              <p class="hint">쓰는 도구의 폴더를 하나씩 추가하세요. 쓰지 않는 도구는 건너뛰면 돼요.</p>
               <div class="drop" id="drop" tabindex="0" role="button" aria-describedby="drop-help">
                 <span class="drop-main">폴더를 끌어 놓거나 <u>눌러서 추가</u></span>
                 <span class="drop-picked" id="picked"></span>
@@ -92,20 +92,20 @@
               <button class="link" type="button" id="btn-pick-legacy" hidden>다른 방법으로 고르기 (실시간 없이)</button>
               <input type="file" id="reg-files" webkitdirectory multiple hidden>
               <dl class="paths" id="drop-help">
-                <dt>Claude Code</dt><dd><code>~/.claude/projects</code><small>CLI·앱·IDE 모두</small></dd>
-                <dt>Codex</dt><dd><code>~/.codex/sessions</code><small>CLI·앱·IDE 모두</small></dd>
-                <dt>Antigravity</dt><dd><code>~/.gemini/antigravity-cli</code><small>CLI</small></dd>
+                <dt>Claude Code</dt><dd><code>~/.claude/projects</code><small>터미널·앱·편집기 모두</small></dd>
+                <dt>Codex</dt><dd><code>~/.codex/sessions</code><small>터미널·앱·편집기 모두</small></dd>
+                <dt>Antigravity</dt><dd><code>~/.gemini/antigravity-cli</code><small>터미널</small></dd>
                 <dt>Antigravity 앱</dt><dd><code>~/.gemini/antigravity</code><small>설치한 경우만</small></dd>
               </dl>
-              <p class="hint"><code>~</code>는 내 사용자 폴더입니다. Windows라면 <code>C:\Users\(이름)</code>이에요. Mac Finder에서 숨김 폴더가 안 보이면 ⌘⇧. 를 누르세요.</p>
-              <p class="hint">브라우저가 “업로드”나 “파일 보기 허용”을 묻지만, 실제로는 이 페이지 안에서만 읽습니다. Chrome·Edge에서는 등록한 뒤에도 연 동안 1분마다 새 기록을 더합니다.</p>
+              <p class="hint"><code>~</code>는 내 사용자 폴더예요. Windows라면 <code>C:\Users\(이름)</code>이에요. Mac Finder에서 숨김 폴더가 안 보이면 ⌘⇧. 를 누르세요.</p>
+              <p class="hint">브라우저가 “업로드”나 “파일 보기 허용”을 묻지만, 실제로는 이 페이지 안에서만 읽어요. Chrome·Edge에서는 등록 후 화면을 열어 두면 1분마다 새 기록을 더해요.</p>
             </div>
           </div>
           <div class="step">
             <span class="step-no">03</span>
             <div class="step-body">
               <label class="step-title" for="reg-pw">비밀번호</label>
-              <p class="hint">잊으면 되찾을 수 없습니다. 띄어쓰기가 섞인 긴 문장을 추천해요.</p>
+              <p class="hint">잊으면 되찾을 수 없어요. 띄어쓰기가 섞인 긴 문장을 추천해요.</p>
               <input class="input" type="password" id="reg-pw" autocomplete="new-password" placeholder="예: 바다 보러 간 날 우산을 두고 왔다">
               <div class="meter" id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
               <p class="hint" id="meter-text">8자 이상</p>
@@ -129,21 +129,21 @@
     <section class="screen" id="screen-dash" hidden>
       <section class="hero">
         <div class="hero-main">
-          <p class="eyebrow">Total tokens processed</p>
+          <p class="eyebrow">총 사용 토큰</p>
           <p class="hero-num" id="v-total">—</p>
         </div>
         <aside class="ticket" aria-label="사용 기간">
           <div class="ticket-row">
-            <span class="eyebrow">From</span>
+            <span class="eyebrow">시작</span>
             <span class="ticket-date" id="v-first">—</span>
             <span class="ticket-time" id="v-first-t"></span>
           </div>
           <div class="ticket-row">
-            <span class="eyebrow">To</span>
+            <span class="eyebrow">끝</span>
             <span class="ticket-date" id="v-last">—</span>
             <span class="ticket-time" id="v-last-t"></span>
           </div>
-          <div class="ticket-days"><span id="v-span">—</span><small>days</small></div>
+          <div class="ticket-days"><span id="v-span">—</span><small>일</small></div>
         </aside>
       </section>
 
@@ -152,14 +152,14 @@
         <div class="stat"><p class="label">세션</p><p class="stat-num" id="v-sessions">—</p><p class="stat-note">대화(작업) 하나를 시작해 끝낼 때까지가 1세션</p></div>
         <div class="stat"><p class="label">보낸 메시지</p><p class="stat-num" id="v-prompts">—</p><p class="stat-note">내가 직접 입력해 보낸 요청 수</p></div>
         <div class="stat"><p class="label">출력 토큰</p><p class="stat-num" id="v-output">—</p><p class="stat-note">AI가 답하면서 새로 써 낸 글·코드의 양</p></div>
-        <div class="stat"><p class="label">API 호출</p><p class="stat-num"><span id="v-calls">—</span><small id="v-sub"></small></p><p class="stat-note">AI 모델에 답을 한 번 요청한 횟수. 메시지 하나에도 도구를 쓰며 여러 번 호출됩니다. 서브는 보조 에이전트가 한 호출</p></div>
+        <div class="stat"><p class="label">AI 호출</p><p class="stat-num"><span id="v-calls">—</span><small id="v-sub"></small></p><p class="stat-note">AI에 답을 요청한 횟수예요. 메시지 하나에도 여러 작업을 하며 여러 번 호출돼요. 보조는 보조 AI가 한 호출이에요.</p></div>
       </section>
 
       <section class="block" id="sec-limits">
         <header class="block-head">
           <span class="block-no">01</span>
           <h2>주간 한도</h2>
-          <p class="block-note">구독 요금제의 주간 사용 한도 가운데 얼마나 썼고 얼마나 남았는지. 도구가 기록에 남긴 마지막 값이라, 그 도구를 마지막으로 쓴 때 기준입니다.</p>
+          <p class="block-note">구독 요금제의 주간 한도 중 얼마나 쓰고 남았는지 보여 줘요. 기록에 남은 마지막 값이라, 마지막으로 쓴 때 기준이에요.</p>
         </header>
         <ul class="limits" id="limits"></ul>
       </section>
@@ -168,7 +168,7 @@
         <header class="block-head">
           <span class="block-no">02</span>
           <h2>어떤 도구로</h2>
-          <p class="block-note">도구별 총 토큰 비중과 앱·CLI별 비중. 도구마다 캐시를 세는 방식이 달라 총량보다 출력 토큰을 함께 보는 게 공정합니다.</p>
+          <p class="block-note">도구별 총 토큰과 앱·터미널별 비율이에요. 도구마다 캐시를 세는 방식이 달라 출력 토큰을 함께 보는 게 정확해요.</p>
         </header>
         <ul class="models tools" id="tools"></ul>
       </section>
@@ -176,8 +176,8 @@
       <section class="block" id="sec-mix">
         <header class="block-head">
           <span class="block-no">03</span>
-          <h2>무엇에 토큰을 썼나</h2>
-          <p class="block-note">긴 대화를 이어가면 앞부분을 캐시에 두고 매번 다시 읽습니다. 그래서 총량은 크지만 대부분 값싼 캐시 읽기입니다.</p>
+          <h2>무엇에 썼나요</h2>
+          <p class="block-note">긴 대화는 앞부분을 캐시(임시 저장)에 두고 매번 다시 읽어요. 그래서 총량은 크지만 대부분 저렴한 캐시 읽기예요.</p>
         </header>
         <div class="mix-bar" id="mix-bar" role="img" aria-label="토큰 종류별 비율"></div>
         <ol class="mix-legend" id="mix-legend"></ol>
@@ -187,7 +187,7 @@
         <header class="block-head">
           <span class="block-no">04</span>
           <h2>날짜별 흐름</h2>
-          <div class="seg" id="daily-seg" role="group" aria-label="지표">
+          <div class="seg" id="daily-seg" role="group" aria-label="항목">
             <button type="button" data-metric="total" aria-pressed="true">총 토큰</button>
             <button type="button" data-metric="output" aria-pressed="false">출력</button>
             <button type="button" data-metric="prompts" aria-pressed="false">메시지</button>
@@ -219,7 +219,7 @@
           <header class="block-head">
             <span class="block-no">06</span>
             <h2>어떤 모델로</h2>
-            <p class="block-note">출력 토큰 비중</p>
+            <p class="block-note">출력 토큰 비율</p>
           </header>
           <ul class="models" id="models"></ul>
         </section>
@@ -229,7 +229,7 @@
         <header class="block-head">
           <span class="block-no">07</span>
           <h2>어느 폴더에서</h2>
-          <p class="block-note">폴더를 고르지 않고 시작한 세션은 “폴더 없는 세션”으로 묶었습니다. Antigravity 기록에는 폴더 정보가 없습니다.</p>
+          <p class="block-note">폴더를 고르지 않고 시작한 세션은 “폴더 없는 세션”으로 묶었어요. Antigravity 기록에는 폴더 정보가 없어요.</p>
         </header>
         <div class="table-wrap">
           <table class="table">
@@ -242,8 +242,8 @@
       <section class="block" id="sec-sessions">
         <header class="block-head">
           <span class="block-no">08</span>
-          <h2>가장 무거웠던 세션</h2>
-          <p class="block-note">기간은 첫 기록부터 마지막 기록까지로, 중간에 쉰 시간도 들어 있습니다.</p>
+          <h2>가장 많이 쓴 세션</h2>
+          <p class="block-note">기간은 첫 기록부터 마지막 기록까지로, 중간에 쉰 시간도 들어 있어요.</p>
         </header>
         <div class="table-wrap">
           <table class="table">
@@ -256,12 +256,12 @@
 
       <footer class="foot">
         <p id="foot-meta"></p>
-        <p>이 PC에 저장된 Claude Code·Codex·Antigravity 기록으로 집계했습니다. 웹·앱 채팅과 다른 기기 사용, 지워진 기록은 들어 있지 않습니다. 화면을 10분 동안 쓰지 않으면 자동으로 잠깁니다.</p>
+        <p>이 PC에 저장된 Claude Code·Codex·Antigravity 기록으로 계산했어요. 웹·앱 채팅과 다른 기기 사용, 지워진 기록은 들어 있지 않아요. 화면을 10분 동안 쓰지 않으면 자동으로 잠겨요.</p>
       </footer>
     </section>
 
     <dialog class="dialog" id="dlg-confirm" aria-labelledby="confirm-text">
-      <p class="eyebrow">Confirm</p>
+      <p class="eyebrow">확인</p>
       <p class="confirm-text" id="confirm-text"></p>
       <div class="row">
         <button class="btn" type="button" id="confirm-yes">계속</button>
@@ -271,10 +271,10 @@
 
     <dialog class="dialog" id="dlg-account" aria-labelledby="acct-title">
       <form id="form-account" novalidate autocomplete="off">
-        <p class="eyebrow">Account</p>
+        <p class="eyebrow">계정</p>
         <h2 id="acct-title"><span id="acct-tool"></span> 계정</h2>
         <label class="field"><span class="field-label">로그인한 이메일이나 아이디</span><input type="text" id="acct-input" spellcheck="false" autocapitalize="off" maxlength="120"></label>
-        <p class="hint">앞 몇 글자만 남기고 나머지는 버린 뒤 암호화해 저장합니다.</p>
+        <p class="hint">앞 몇 글자만 남기고 나머지는 버린 뒤 암호화해 저장해요.</p>
         <p class="err" id="acct-err" role="alert"></p>
         <div class="row">
           <button class="btn" type="submit">저장</button>
@@ -285,7 +285,7 @@
 
     <dialog class="dialog" id="dlg-password">
       <form id="form-password" novalidate>
-        <p class="eyebrow">Change password</p>
+        <p class="eyebrow">비밀번호 변경</p>
         <h2>비밀번호 변경</h2>
         <label class="field"><span class="field-label">지금 비밀번호</span><input type="password" id="pw-old" autocomplete="current-password"></label>
         <label class="field"><span class="field-label">새 비밀번호</span><input type="password" id="pw-new" autocomplete="new-password"></label>

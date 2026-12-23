@@ -50,7 +50,7 @@
     return { v: 1, profiles: [] };
   };
   const saveDB = (db) => {
-    if (storeBroken) throw new Error('저장된 데이터를 읽을 수 없어 쓰지 않았습니다.');
+    if (storeBroken) throw new Error('저장된 데이터를 읽을 수 없어 저장하지 않았어요.');
     localStorage.setItem(STORE_KEY, JSON.stringify(db));
   };
   const getProfile = (id) => loadDB().profiles.find((p) => p.id === id) || null;
@@ -83,7 +83,8 @@
     saveDB(db);
     return p;
   });
-  const removeProfile = (id) => withLock(() => {
+  const removeProfile = (id) => { forgetRoots(id); return removeProfileNow(id); };
+  const removeProfileNow = (id) => withLock(() => {
     const db = loadDB();
     db.profiles = db.profiles.filter((p) => p.id !== id);
     saveDB(db);
@@ -334,6 +335,30 @@
     'builtin', 'skills', 'conversations', 'implicit', 'presence', 'computer-use', 'visualizations', 'node_repl', 'uploads']);
   const newLive = (roots) => ({ roots: roots || [], files: new Map(), agg: UsageParser.createAggregator(), timer: 0, running: false, at: 0, error: '' });
   let live = null;          // 대시보드에 연결된 폴더
+  let pendingRoots = null;  // 기억해 둔 폴더 중 다시 허락받아야 하는 것
+
+  // 연결한 폴더를 기억해 두었다가, 비밀번호로 열 때 실시간 연결을 다시 켭니다.
+  // 폴더 핸들은 IndexedDB에 프로필별로 둡니다(같은 주소의 다른 페이지도 읽을 수 있다는 점은 README에 적어 둠).
+  const HANDLE_DB = 'ai-usage-notes-folders';
+  const idbRun = (mode, fn) => new Promise((resolve, reject) => {
+    if (!window.indexedDB) { resolve(null); return; }
+    const open = indexedDB.open(HANDLE_DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('roots');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      let req;
+      try {
+        const tx = db.transaction('roots', mode);
+        req = fn(tx.objectStore('roots'));
+        tx.oncomplete = () => { db.close(); resolve(req ? req.result : null); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      } catch (ex) { db.close(); reject(ex); }
+    };
+  });
+  const saveRoots = (id, roots) => (canLink && id && roots && roots.length ? idbRun('readwrite', (st) => st.put(roots.slice(), id)).catch(() => {}) : Promise.resolve());
+  const loadRoots = (id) => (canLink && id ? idbRun('readonly', (st) => st.get(id)).catch(() => null) : Promise.resolve(null));
+  const forgetRoots = (id) => (id ? idbRun('readwrite', (st) => st.delete(id)).catch(() => {}) : Promise.resolve());
   let pickedRoots = [];     // 등록 화면에서 연결한 폴더
   // prefix: 이름이 같은 다른 폴더를 둘 연결해도 섞이지 않도록 폴더마다 붙이는 번호
   const walkRoot = async (root, out, prefix) => {
@@ -570,7 +595,7 @@
       $('profile-list').textContent = '';
       $('form-unlock').hidden = true;
       $('btn-new').hidden = true;
-      notice('이 브라우저에 저장된 데이터를 읽을 수 없습니다. 지우지 않고 그대로 두었습니다. 브라우저의 사이트 데이터를 지우면 다시 등록할 수 있어요.');
+      notice('저장된 데이터를 읽을 수 없어 지우지 않고 그대로 두었어요. 브라우저 사이트 데이터를 지우면 다시 등록할 수 있어요.');
       return;
     }
     $('btn-new').hidden = false;
@@ -637,19 +662,19 @@
       $('unlock-err').textContent = '';
       openDash(now, key, data);
     } catch (ex) {
-      lock('대시보드를 그리지 못했어요. 다시 열어 주세요.');
+      lock('화면을 불러오지 못했어요. 다시 열어 주세요.');
     }
   });
   $('btn-forgot').addEventListener('click', async () => {
     if (busy) return;
     const p = getProfile(selectedId);
     if (!p) return;
-    const ok = await askConfirm(`비밀번호는 되찾을 방법이 없습니다.\n“${p.name}” 프로필을 지우고 다시 등록할까요? 지운 데이터는 되돌릴 수 없습니다.`, '지우고 다시 등록');
+    const ok = await askConfirm(`비밀번호는 되찾을 수 없어요.\n“${p.name}” 프로필을 지우고 다시 등록할까요? 지운 데이터는 되돌릴 수 없어요.`, '지우고 다시 등록');
     if (!ok || !getProfile(p.id)) return;
     epoch++;
     await removeProfile(p.id);
     selectedId = null;
-    notice(`“${p.name}” 프로필을 지웠습니다. 기록 폴더로 다시 등록하면 됩니다.`);
+    notice(`“${p.name}” 프로필을 지웠어요. 기록 폴더로 다시 등록하면 돼요.`);
     openLock();
   });
   $('btn-new').addEventListener('click', () => { if (!busy) openRegister(); });
@@ -851,6 +876,7 @@
     show('screen-dash');
     render();
     renderLive();
+    resumeLive(true);
   };
   const lock = (why) => {
     epoch++;          // 진행 중인 작업 결과를 모두 버립니다.
@@ -874,7 +900,7 @@
     notice(why || '');
     openLock();
   };
-  $('btn-lock').addEventListener('click', () => lock('잠갔습니다.'));
+  $('btn-lock').addEventListener('click', () => lock('잠갔어요.'));
 
   const text = (id, value) => { $(id).textContent = value; };
   const el = (tag, cls, content) => {
@@ -888,7 +914,7 @@
   const winName = (m) => (m >= 10080 ? '주간' : m >= 1440 ? `${Math.round(m / 1440)}일` : m >= 60 ? `${Math.round(m / 60)}시간` : `${m}분`);
   const when = (ms) => new Date(ms).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
   const LIMIT_NONE = {
-    claude: 'Claude Code 기록에는 한도 정보가 남지 않아요. Claude 앱의 설정 › 사용량에서 볼 수 있어요. Claude 채팅·앱과 같은 한도를 함께 씁니다.',
+    claude: 'Claude Code 기록에는 한도 정보가 남지 않아요. Claude 앱의 설정 › 사용량에서 볼 수 있어요. Claude 채팅·앱과 같은 한도를 함께 써요.',
     antigravity: 'Antigravity 기록에는 한도 정보가 남지 않아요.',
   };
   const renderLimits = (d) => {
@@ -896,7 +922,8 @@
     ul.textContent = '';
     for (const t of d.tools) {
       const li = el('li', 'limit');
-      li.append(el('p', 'limit-name', t.name));
+      const nm = el('p', 'limit-name'); nm.append(el('i', `sw t-${t.tool}`), document.createTextNode(t.name));
+      li.append(nm);
       const L = t.limits;
       if (!L) { li.append(el('p', 'limit-none', LIMIT_NONE[t.tool] || '기록에 한도 정보가 없어요.')); ul.append(li); continue; }
       const now = Date.now();
@@ -909,7 +936,7 @@
         nums.append(el('span', 'limit-win', `${winName(w.minutes)} 한도`));
         if (expired) {
           nums.append(el('span', 'limit-left', '100%'), el('span', 'limit-left-l', '남음'));
-          nums.append(el('span', 'limit-used reset', `지난 주기 ${used}% 사용 후 초기화됨`));
+          nums.append(el('span', 'limit-used reset', `지난 주기 ${used}% 사용 후 초기화`));
         } else {
           nums.append(el('span', 'limit-left', `${Math.round((100 - used) * 10) / 10}%`), el('span', 'limit-left-l', '남음'));
           nums.append(el('span', 'limit-used', `${used}% 사용`));
@@ -919,7 +946,7 @@
         bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
         bar.setAttribute('aria-valuenow', String(expired ? 0 : used));
         bar.setAttribute('aria-label', `${t.name} ${winName(w.minutes)} 한도 사용률`);
-        const fill = el('span', 'limit-fill');
+        const fill = el('span', `limit-fill t-${t.tool}`);
         fill.style.width = `${expired ? 0 : used}%`;
         bar.append(fill);
         row.append(nums, bar);
@@ -954,7 +981,7 @@
     text('v-sessions', int(d.sessions));
     text('v-prompts', int(d.prompts));
     text('v-output', short(T.output));
-    text('v-calls', int(T.api_calls)); text('v-sub', d.subagentCalls ? `서브 ${int(d.subagentCalls)}` : '');
+    text('v-calls', int(T.api_calls)); text('v-sub', d.subagentCalls ? `보조 ${int(d.subagentCalls)}` : '');
 
     renderTools(d.tools, T);
     renderMix(T);
@@ -966,13 +993,13 @@
     renderSessions(d.topSessions);
     drawCharts();
 
-    text('foot-meta', `집계 ${new Date(d.generatedAt).toLocaleString('ko-KR')} · 시간대 ${d.timeZone} · 저장 데이터는 이 브라우저에만 암호화되어 있음`);
+    text('foot-meta', `기준 ${new Date(d.generatedAt).toLocaleString('ko-KR')} · 시간대 ${d.timeZone} · 이 브라우저에만 암호화해 저장돼요`);
   };
 
   const MIX = [
-    ['input', '입력', '새로 보낸, 캐시되지 않은 내용'],
+    ['input', '입력', '캐시 없이 새로 보낸 내용'],
     ['output', '출력', 'Claude가 쓴 응답과 생각'],
-    ['cache_write', '캐시 쓰기', '다음에 다시 쓰려고 저장한 입력'],
+    ['cache_write', '캐시 저장', '다음에 다시 쓰려고 저장한 입력'],
     ['cache_read', '캐시 읽기', '저장해 둔 대화를 다시 읽은 양'],
   ];
   const renderMix = (T) => {
@@ -1058,7 +1085,7 @@
     } catch (ex) {
       if (!stillValid(my) || ex instanceof CancelledError) return;
       if (ex instanceof StaleError && ownChange(id)) $('acct-err').textContent = '실시간 반영과 겹쳐 저장하지 않았어요. 한 번 더 해 주세요.';
-      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔어요. 다시 열어 주세요.');
       else $('acct-err').textContent = '계정을 저장하지 못했어요.';
     } finally {
       if (stillValid(my)) setBusy(false);
@@ -1070,11 +1097,13 @@
     const total = T.total || 1;
     for (const x of tools) {
       const li = el('li');
+      li.dataset.tool = x.tool;
       const track = el('span', 'model-track');
-      const fill = el('i');
+      const fill = el('i', `t-${x.tool}`);
       fill.style.width = `${(x.total / total) * 100}%`;
       track.appendChild(fill);
-      const name = el('span', 'model-name tool-name', x.name);
+      const name = el('span', 'model-name tool-name');
+      name.append(el('i', `sw t-${x.tool}`), document.createTextNode(x.name));
       name.append(accountChip(x));
       li.append(
         name,
@@ -1159,8 +1188,15 @@
     return { top, ticks };
   };
 
+  // o.stack: [{ key, name }] 이면 막대를 도구별로 나눠 쌓습니다. 각 행의 r.parts[key]가 그 도구의 값입니다.
   const barChart = (box, rows, o) => {
     box.textContent = '';
+    const stack = o.stack && o.stack.length > 1 ? o.stack : null;
+    if (stack) {
+      const lg = el('ul', 'chart-legend');
+      stack.forEach((sx) => { const li = el('li'); li.append(el('i', `sw t-${sx.key}`), document.createTextNode(sx.name)); lg.append(li); });
+      box.append(lg);
+    }
     const W = Math.max(260, Math.floor(box.clientWidth)), H = o.height || 240, mt = 26, mb = 28, mr = 2;
     const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': o.label }, box);
     const values = rows.map((r) => +r[o.y] || 0);
@@ -1185,17 +1221,35 @@
     });
 
     const n = rows.length, step = (W - ml - mr) / n;
-    const bw = Math.max(1, step * (n > 40 ? 0.78 : 0.6));
+    const bw = Math.min(48, Math.max(1, step * (n > 40 ? 0.78 : 0.6))); // 날짜가 적어도 막대가 너무 넓어지지 않게
     const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor((W - ml) / o.minTick))));
     const peakIndex = values.indexOf(Math.max(...values));
     const gb = svgEl('g', {}, svg);
+    // 위쪽 끝만 둥글게, 바닥은 기준선에 붙입니다.
+    const barPath = (x0, yTop, h, round) => {
+      if (h <= 0) return '';
+      const rad = round ? Math.min(4, bw / 2, h) : 0;
+      return `M${x0},${yTop + h}V${yTop + rad}Q${x0},${yTop} ${x0 + rad},${yTop}H${x0 + bw - rad}Q${x0 + bw},${yTop} ${x0 + bw},${yTop + rad}V${yTop + h}Z`;
+    };
     const bars = rows.map((r, i) => {
       const v = values[i];
-      const h = Math.max(0, plotH * (v / top));
-      // 위쪽 끝만 둥글게, 바닥은 기준선에 붙입니다.
-      const x0 = ml + i * step + (step - bw) / 2, y0 = y(v), rad = Math.min(4, bw / 2, h);
-      const dPath = h <= 0 ? '' : `M${x0},${y0 + h}V${y0 + rad}Q${x0},${y0} ${x0 + rad},${y0}H${x0 + bw - rad}Q${x0 + bw},${y0} ${x0 + bw},${y0 + rad}V${y0 + h}Z`;
-      return svgEl('path', { d: dPath, class: i === peakIndex && v > 0 ? 'bar hi' : 'bar' }, gb);
+      const x0 = ml + i * step + (step - bw) / 2;
+      if (!stack) {
+        const h = Math.max(0, plotH * (v / top));
+        return svgEl('path', { d: barPath(x0, y(v), h, true), class: i === peakIndex && v > 0 ? 'bar hi' : 'bar' }, gb);
+      }
+      // 도구별 조각을 아래부터 쌓고, 조각 사이에 2px 틈을 둡니다.
+      const g = svgEl('g', { class: 'bar-stack' }, gb);
+      const parts = stack.map((sx) => ({ key: sx.key, v: +(r.parts && r.parts[sx.key]) || 0 })).filter((x) => x.v > 0);
+      let acc = 0;
+      parts.forEach((pt, j) => {
+        const yBottom = y(acc), yTop = y(acc + pt.v);
+        const gap = j > 0 && yBottom - yTop > 3 ? 2 : 0;
+        const h = Math.max(1, yBottom - yTop - gap); // 값이 있으면 아주 작아도 1px은 보이게
+        if (h > 0) svgEl('path', { d: barPath(x0, yTop, h, j === parts.length - 1), class: `bar t-${pt.key}` }, g);
+        acc += pt.v;
+      });
+      return g;
     });
     rows.forEach((r, i) => {
       const label = o.xfmt(r[o.x], i);
@@ -1218,7 +1272,17 @@
       const r = rows[i];
       tip.textContent = '';
       tip.appendChild(el('div', 'tip-h', o.title(r)));
-      for (const [k, v] of o.tip(r)) {
+      const lines = o.tip(r);
+      if (stack) {
+        stack.forEach((sx) => {
+          const v = +(r.parts && r.parts[sx.key]) || 0;
+          const line = el('div', 'tip-r');
+          const nm = el('span'); nm.append(el('i', `sw t-${sx.key}`), document.createTextNode(sx.name));
+          line.append(nm, el('b', null, o.yfmt(v)));
+          tip.appendChild(line);
+        });
+      }
+      for (const [k, v] of lines) {
         const line = el('div', 'tip-r');
         line.append(el('span', null, k), el('b', null, v));
         tip.appendChild(line);
@@ -1244,14 +1308,24 @@
     total: { label: '총 토큰', fmt: short },
     output: { label: '출력 토큰', fmt: short },
     prompts: { label: '보낸 메시지', fmt: int },
-    api_calls: { label: 'API 호출', fmt: int },
+    api_calls: { label: 'AI 호출', fmt: int },
   };
   const drawCharts = () => {
     const d = state.view;
     if (!d) return;
     const metric = METRICS[state.metric];
-    barChart($('chart-daily'), d.days, {
-      x: 'date', y: state.metric, minTick: 46,
+    // 도구별로 나눠 쌓을 값: 저장된 도구별 날짜·시간대 기록에서 가져옵니다.
+    const n = UsageParser.normalize(state.data) || { tools: {} };
+    const stack = d.tools.map((t) => ({ key: t.tool, name: t.name }));
+    const perDay = {}, perHour = {};
+    for (const t of d.tools) {
+      const src = n.tools[t.tool] || {};
+      perDay[t.tool] = new Map((src.days || []).map((x) => [x.date, x]));
+      perHour[t.tool] = Array.isArray(src.hours) ? src.hours : [];
+    }
+    const days = d.days.map((r) => Object.assign({}, r, { parts: Object.fromEntries(d.tools.map((t) => [t.tool, +((perDay[t.tool].get(r.date) || {})[state.metric]) || 0])) }));
+    barChart($('chart-daily'), days, {
+      x: 'date', y: state.metric, minTick: 46, stack,
       label: `날짜별 ${metric.label} 막대 차트`,
       xfmt: (v) => md(v),
       yfmt: metric.fmt,
@@ -1261,9 +1335,9 @@
         ['메시지', `${int(r.prompts)}개`], ['세션', `${int(r.sessions)}개`], ['호출', `${int(r.api_calls)}회`],
       ],
     });
-    const hours = d.hours.map((v, h) => ({ hour: h, output: v }));
+    const hours = d.hours.map((v, h) => ({ hour: h, output: v, parts: Object.fromEntries(d.tools.map((t) => [t.tool, +perHour[t.tool][h] || 0])) }));
     barChart($('chart-hours'), hours, {
-      x: 'hour', y: 'output', minTick: 20, every: false, height: 220,
+      x: 'hour', y: 'output', minTick: 20, every: false, height: 220, stack,
       label: '시간대별 출력 토큰 막대 차트, 0시부터 23시',
       xfmt: (h) => (h % 6 === 0 ? `${h}시` : ''),
       yfmt: short,
@@ -1297,33 +1371,105 @@
   const renderLive = () => {
     const btn = $('btn-live'), box = $('live');
     btn.hidden = !canLink || !state.key;
-    btn.textContent = live ? '폴더 더 연결' : '실시간 연결';
+    btn.textContent = live ? '폴더 더 연결' : pendingRoots ? '실시간 다시 켜기' : '실시간 연결';
+    btn.classList.toggle('attn', !live && !!pendingRoots);
     box.hidden = !live;
     if (!live) { $('live-text').textContent = ''; return; }
     const names = live.roots.map((r) => r.name).join(', ');
     $('live-text').textContent = live.error
       || (live.progress ? live.progress
-        : `실시간 · ${names} · ${live.at ? `${hhmm(live.at)} 확인` : '확인 중'} · 1분마다 새 기록을 더합니다`
-          + (live.unread && live.unread.size ? ` · 읽을 수 없는 파일 ${live.unread.size}개는 빼고 셉니다(경로가 너무 긴 파일일 수 있어요)` : ''));
+        : `실시간 · ${names} · ${live.at ? `${hhmm(live.at)} 확인` : '확인 중'} · ${live.observer ? '기록이 바뀌면 바로 더해요' : '1분마다 새 기록을 더해요'}`
+          + (live.unread && live.unread.size ? ` · 읽을 수 없는 파일 ${live.unread.size}개는 제외해요(경로가 너무 긴 파일일 수 있어요)` : ''));
     box.classList.toggle('paused', !!live.error);
   };
+  // 파일이 바뀌었다는 알림(FileSystemObserver)을 받으면 곧바로 읽습니다. 알림을 못 받는 경우를 위해 1분마다도 확인합니다.
+  const SOON_MS = 1500;
+  const isLogName = (n) => /\.jsonl$/i.test(n) || /^cli\.log$/i.test(n);
+  const soon = (L) => {
+    if (live !== L) return;
+    if (L.running) { L.again = true; return; }
+    if (L.soon) return; // 이미 곧 읽기로 했으면 알림을 모아 한 번에 읽습니다.
+    L.soon = true;
+    clearTimeout(L.timer);
+    L.timer = setTimeout(() => { L.soon = false; liveTick(); }, SOON_MS);
+  };
+  const watch = (L) => {
+    if (typeof window.FileSystemObserver !== 'function') return;
+    if (!L.observer) {
+      try {
+        L.observer = new FileSystemObserver((records) => {
+          if (records.some((r) => r.type === 'errored')) L.rewatch = true; // 알림이 끊겼으면 다음 차례에 다시 등록
+          if (records.some((r) => r.type === 'errored' || r.type === 'unknown'
+            || isLogName((r.relativePathComponents || []).slice(-1)[0] || ''))) soon(L);
+        });
+      } catch (ex) { L.observer = null; return; }
+      L.watched = new Set();
+    }
+    for (const root of L.roots) {
+      if (L.watched.has(root)) continue;
+      L.watched.add(root);
+      L.observer.observe(root, { recursive: true }).catch(() => { L.watched.delete(root); });
+    }
+  };
+  const unwatch = (L) => { if (L && L.observer) { try { L.observer.disconnect(); } catch (ex) { /* 무시 */ } L.observer = null; } };
   const schedule = () => {
     if (!live) return;
     clearTimeout(live.timer);
+    live.soon = false;
+    if (live.rewatch) { live.rewatch = false; unwatch(live); }
+    watch(live);
+    if (live.again) { live.again = false; live.timer = setTimeout(liveTick, SOON_MS); return; }
     live.timer = setTimeout(liveTick, LIVE_MS);
   };
   function stopLive() {
-    if (live) clearTimeout(live.timer);
+    if (live) { clearTimeout(live.timer); unwatch(live); }
     live = null;
+    pendingRoots = null;
     renderLive();
   }
   function startLive(L) {
     stopLive();
     live = L;
+    if (state.profile) saveRoots(state.profile.id, L.roots);
     L.at = Date.now();
     L.seenRoots = L.roots.length;
     renderLive();
     schedule();
+  }
+  // 기억해 둔 폴더로 실시간 연결을 다시 켭니다. 브라우저가 다시 허락을 물어야 하면(방문할 때마다 허용을 고르지 않은 경우)
+  // 버튼을 눌러 허락하도록 "실시간 다시 켜기"를 보여 줍니다.
+  async function resumeLive(ask) {
+    if (!canLink || !state.profile || live) return;
+    const my = epoch, id = state.profile.id;
+    const same = () => stillValid(my) && !!state.key && !!state.profile && state.profile.id === id && !live;
+    const roots = pendingRoots || await loadRoots(id);
+    if (!same() || !Array.isArray(roots) || !roots.length) return;
+    let ok = true, denied = false;
+    for (const h of roots) {
+      let perm = 'denied';
+      try { perm = await h.queryPermission({ mode: 'read' }); } catch (ex) { /* 지원하지 않으면 아래에서 다시 묻기 */ }
+      if (perm === 'prompt' && ask) { try { perm = await h.requestPermission({ mode: 'read' }); } catch (ex) { perm = 'prompt'; } }
+      if (perm !== 'granted') { ok = false; if (perm === 'denied') { denied = true; break; } }
+    }
+    if (!same()) return;
+    if (!ok && denied) {
+      // 브라우저가 권한을 아예 거부했으면 기억한 폴더를 잊고, 실시간 연결로 다시 고르게 합니다.
+      pendingRoots = null;
+      forgetRoots(id);
+      renderLive();
+      notice('폴더를 읽을 권한이 없어 기억해 둔 연결을 지웠어요. 실시간 연결로 폴더를 다시 골라 주세요.');
+      return;
+    }
+    if (!ok) {
+      pendingRoots = roots;
+      renderLive();
+      return;
+    }
+    pendingRoots = null;
+    live = newLive(roots);
+    notice('');
+    renderLive();
+    liveTick();
   }
   const sameData = (a, b) => JSON.stringify(Object.assign({}, a, { generatedAt: 0 })) === JSON.stringify(Object.assign({}, b, { generatedAt: 0 }));
   async function liveTick() {
@@ -1341,12 +1487,12 @@
       }, current);
       L.progress = '';
       if (!current() || !r) return;
-      if (r.broken) { L.error = '읽지 못한 파일이 있어 이번에는 반영하지 않았어요. 1분 뒤 처음부터 다시 읽습니다.'; return; }
+      if (r.broken) { L.error = '읽지 못한 파일이 있어 이번에는 반영하지 않았어요. 1분 뒤 처음부터 다시 읽어요.'; return; }
       L.seenRoots = L.roots.length;
       L.at = Date.now();
       if (r.oversized > (L.okOversized || 0) || r.skipped > (L.okSkipped || 0)) {
         // 읽지 못한 줄이 생기면 숫자가 빠질 수 있으므로 스스로 저장하지 않습니다.
-        L.error = '읽을 수 없는 기록 줄이 있어 자동 반영을 멈췄어요. “기록 갱신”으로 확인해 주세요.';
+        L.error = '읽을 수 없는 기록이 있어 자동 반영을 멈췄어요. “다시 읽기”로 확인해 주세요.';
         return;
       }
       if (r.changed) L.dirty = true;
@@ -1358,7 +1504,7 @@
       const plan = UsageParser.mergePlan(state.data, fresh);
       if (plan.shrunk.length || plan.dropped.length) {
         // 기록이 줄어드는 경우는 스스로 바꾸지 않고, 직접 "기록 갱신"으로 확인하게 합니다.
-        L.error = '연결한 폴더의 기록이 저장된 것보다 적어 자동 반영을 멈췄어요. “기록 갱신”으로 확인해 주세요.';
+        L.error = '연결한 폴더의 기록이 저장된 것보다 적어 자동 반영을 멈췄어요. “다시 읽기”로 확인해 주세요.';
         return;
       }
       if (sameData(state.data, plan.merged)) { L.dirty = false; L.error = ''; return; }
@@ -1376,11 +1522,11 @@
     } catch (ex) {
       if (!current() || ex instanceof CancelledError) return;
       if (ex instanceof StaleError) {
-        if (!ownChange(id)) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+        if (!ownChange(id)) lock('다른 탭에서 이 프로필이 바뀌어 잠갔어요. 다시 열어 주세요.');
       } else if (ex && (ex.name === 'NotAllowedError' || ex.name === 'NotFoundError')) {
         L.error = '폴더 연결이 끊겼어요. “실시간 연결”로 다시 연결해 주세요.';
       } else {
-        L.error = '새 기록을 저장하지 못했어요. 1분 뒤에 다시 해 봅니다.';
+        L.error = '새 기록을 저장하지 못했어요. 1분 뒤에 다시 시도해요.';
       }
     } finally {
       L.running = false;
@@ -1390,6 +1536,7 @@
   }
   $('btn-live').addEventListener('click', async () => {
     if (!state.key || busy || !state.profile) return;
+    if (pendingRoots && !live) { await resumeLive(true); return; }
     // 폴더를 고르는 사이 잠그거나 다른 프로필을 열었으면 연결하지 않습니다.
     const my = epoch, id = state.profile.id;
     const same = () => stillValid(my) && !!state.key && !!state.profile && state.profile.id === id;
@@ -1400,6 +1547,7 @@
     if (!(await addRoot(L.roots, h))) { notice('이미 연결한 폴더예요.'); return; }
     if (!same()) return;
     if (live !== L) { stopLive(); live = L; }
+    saveRoots(id, L.roots);
     notice('');
     renderLive();
     clearTimeout(L.timer);
@@ -1408,7 +1556,8 @@
   $('btn-live-off').addEventListener('click', () => {
     if (!live) return;
     stopLive();
-    notice('실시간 연결을 껐습니다. 저장된 내용은 그대로입니다.');
+    if (state.profile) forgetRoots(state.profile.id);
+    notice('실시간 연결을 껐어요. 다음에 열 때도 켜지지 않아요. 저장된 내용은 그대로예요.');
   });
 
   /* ---------- 기록 갱신 ---------- */
@@ -1424,16 +1573,16 @@
     try {
       const result = await parseFiles(files, (ratio) => notice(`기록 다시 읽는 중 ${Math.round(ratio * 100)}%`), () => stillValid(my));
       if (!stillValid(my) || !result) return;
-      if (!result.data) { notice('이 폴더의 기록에서 사용량을 찾지 못했어요. 저장된 내용은 그대로입니다.'); return; }
+      if (!result.data) { notice('이 폴더의 기록에서 사용량을 찾지 못했어요. 저장된 내용은 그대로예요.'); return; }
       const warn = partialWarning(result);
-      if (warn && !(await askConfirm(`${warn}. 읽은 것만으로 지금 저장된 내용을 바꿀까요?`, '바꾸기'))) { if (stillValid(my)) notice(`${warn}. 저장된 내용은 그대로입니다.`); return; }
+      if (warn && !(await askConfirm(`${warn}. 읽은 것만으로 지금 저장된 내용을 바꿀까요?`, '바꾸기'))) { if (stillValid(my)) notice(`${warn}. 저장된 내용은 그대로예요.`); return; }
       if (!stillValid(my)) return;
       // 이번에 읽은 도구만 바꾸고 나머지 도구는 그대로 둡니다.
       const plan = UsageParser.mergePlan(state.data, result.data);
       const asks = [];
-      plan.shrunk.forEach((x) => asks.push(`${toolName(x.tool)} 호출 수가 ${int(x.before)}회에서 ${int(x.after)}회로 줄어듭니다. 고른 폴더가 전체 기록 폴더가 맞는지 확인해 주세요.`));
-      if (plan.dropped.length) asks.push(`이 컴퓨터의 시간대(${result.data.timeZone})가 저장할 때와 달라, ${plan.dropped.map(toolName).join(', ')} 기록은 빼고 저장합니다. 그 도구 폴더도 다시 골라 주세요.`);
-      if (asks.length && !(await askConfirm(`${asks.join('\n')}\n\n이대로 바꿀까요?`, '바꾸기'))) { if (stillValid(my)) notice('저장된 내용은 그대로입니다.'); return; }
+      plan.shrunk.forEach((x) => asks.push(`${toolName(x.tool)} 호출 수가 ${int(x.before)}회에서 ${int(x.after)}회로 줄어들어요. 고른 폴더가 전체 기록 폴더가 맞는지 확인해 주세요.`));
+      if (plan.dropped.length) asks.push(`이 컴퓨터의 시간대(${result.data.timeZone})가 저장할 때와 달라, ${plan.dropped.map(toolName).join(', ')} 기록은 빼고 저장해요. 그 도구 폴더도 다시 골라 주세요.`);
+      if (asks.length && !(await askConfirm(`${asks.join('\n')}\n\n이대로 바꿀까요?`, '바꾸기'))) { if (stillValid(my)) notice('저장된 내용은 그대로예요.'); return; }
       if (!stillValid(my)) return;
       const merged = plan.merged;
       const replaced = Object.keys(result.data.tools).map(toolName).join(', ');
@@ -1449,13 +1598,13 @@
       // 직접 고른 폴더로 바꿨으니, 예전 연결로 덮어쓰지 않도록 실시간 연결을 끕니다.
       const wasLive = !!live;
       stopLive();
-      notice(`${replaced} 기록을 새로 읽어 다시 잠가 두었습니다.${wasLive ? ' 실시간 연결은 껐으니 필요하면 다시 연결해 주세요.' : ''}`);
+      notice(`${replaced} 기록을 새로 읽어 다시 잠가 두었어요.${wasLive ? ' 실시간 연결은 껐으니 필요하면 다시 연결해 주세요.' : ''}`);
     } catch (ex) {
       if (!stillValid(my)) return;
       if (ex instanceof CancelledError) return;
       if (ex instanceof StaleError && ownChange(id)) notice('실시간 반영과 겹쳐 저장하지 않았어요. 한 번 더 해 주세요.');
-      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
-      else notice('기록을 다시 읽지 못했어요. 저장된 내용은 그대로입니다.');
+      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔어요. 다시 열어 주세요.');
+      else notice('기록을 다시 읽지 못했어요. 저장된 내용은 그대로예요.');
     } finally {
       if (stillValid(my)) setBusy(false);
     }
@@ -1486,7 +1635,7 @@
     const err = $('pw-err');
     const my = epoch, id = state.profile.id, rev = state.rev, data = state.data;
     const p = getProfile(id);
-    if (!p || (p.rev || 0) !== rev || p.iv !== state.profile.iv) return lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+    if (!p || (p.rev || 0) !== rev || p.iv !== state.profile.iv) return lock('다른 탭에서 이 프로필이 바뀌어 잠갔어요. 다시 열어 주세요.');
     const oldPw = $('pw-old').value, pw = $('pw-new').value, pw2 = $('pw-new2').value;
     if (strength(pw).score < 2) { err.textContent = '새 비밀번호가 너무 짧거나 쉬워요.'; return; }
     if (pw !== pw2) { err.textContent = '새 비밀번호 두 개가 서로 달라요.'; return; }
@@ -1508,12 +1657,12 @@
       state.rev = saved.rev;
       state.key = key;
       closeDialog();
-      notice('비밀번호를 바꿨습니다.');
+      notice('비밀번호를 바꿨어요.');
     } catch (ex) {
       if (!stillValid(my)) return;
       if (ex instanceof CancelledError) return;
       if (ex instanceof StaleError && ownChange(id)) err.textContent = '실시간 반영과 겹쳐 바꾸지 못했어요. 한 번 더 해 주세요.';
-      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      else if (ex instanceof StaleError) lock('다른 탭에서 이 프로필이 바뀌어 잠갔어요. 다시 열어 주세요.');
       else err.textContent = '비밀번호를 바꾸지 못했어요.';
     } finally {
       if (stillValid(my)) setBusy(false);
@@ -1523,11 +1672,11 @@
     if (busy || !state.profile) return;
     const name = state.profile.name;
     const my = epoch, id = state.profile.id;
-    if (!(await askConfirm(`“${name}” 프로필과 저장된 사용량을 지울까요? 되돌릴 수 없습니다.`, '지우기'))) return;
+    if (!(await askConfirm(`“${name}” 프로필과 저장된 사용량을 지울까요? 되돌릴 수 없어요.`, '지우기'))) return;
     if (!stillValid(my) || !state.profile || state.profile.id !== id) return;
     await removeProfile(state.profile.id);
     closeDialog();
-    lock(`“${name}” 프로필을 지웠습니다.`);
+    lock(`“${name}” 프로필을 지웠어요.`);
   });
 
   /* ---------- 다른 탭에서 바뀐 경우 ---------- */
@@ -1535,7 +1684,7 @@
     if (e.key !== STORE_KEY && e.key !== null) return;
     if (state.profile) {
       const p = getProfile(state.profile.id);
-      if (!p || (p.rev || 0) !== state.rev || p.iv !== state.profile.iv) lock('다른 탭에서 이 프로필이 바뀌어 잠갔습니다. 다시 열어 주세요.');
+      if (!p || (p.rev || 0) !== state.rev || p.iv !== state.profile.iv) lock('다른 탭에서 이 프로필이 바뀌어 잠갔어요. 다시 열어 주세요.');
     } else if (!$('screen-lock').hidden && !busy) {
       openLock();
     }
@@ -1545,7 +1694,7 @@
   // 마지막 사용 시각을 새로 적기 전에, 이미 시간이 지났는지 먼저 봅니다.
   const checkIdle = () => {
     if (state.data && Date.now() - state.lastActive > AUTO_LOCK_MS) {
-      lock('10분 동안 쓰지 않아 자동으로 잠갔습니다.');
+      lock('10분 동안 쓰지 않아 자동으로 잠겼어요.');
       return true;
     }
     return false;
@@ -1562,28 +1711,28 @@
   /* ---------- 시작 ---------- */
   // 다른 페이지 안(iframe)에 넣어 띄우면 아예 동작하지 않습니다.
   if (window.top !== window.self) {
-    document.body.textContent = '이 페이지는 다른 페이지 안에서 열 수 없습니다.';
+    document.body.textContent = '이 페이지는 다른 페이지 안에서 열 수 없어요.';
     return;
   }
   // 다른 페이지가 window.open으로 연 창이면, 그 페이지가 이 창의 코드를 바꿔 끼울 수 있어 동작하지 않습니다.
   if (window.opener) {
-    document.body.textContent = '다른 페이지가 연 창에서는 동작하지 않습니다. 주소창에 주소를 직접 넣어 새 탭에서 열어 주세요.';
+    document.body.textContent = '다른 페이지에서 연 창에서는 작동하지 않아요. 주소를 직접 입력해 새 탭에서 열어 주세요.';
     return;
   }
   const missing = [];
-  if (!window.isSecureContext || !window.crypto || !crypto.subtle || !crypto.getRandomValues) missing.push('암호화(Web Crypto)');
+  if (!window.isSecureContext || !window.crypto || !crypto.subtle || !crypto.getRandomValues) missing.push('암호화');
   if (!window.TextEncoder || !window.TextDecoder) missing.push('글자 변환');
-  if (!navigator.locks || !navigator.locks.request) missing.push('탭 사이 잠금(Web Locks)');
+  if (!navigator.locks || !navigator.locks.request) missing.push('탭 잠금');
   try { localStorage.getItem(STORE_KEY); } catch (e) { missing.push('브라우저 저장소'); }
   if (missing.length) {
     show('screen-lock');
     $('profile-list').textContent = '';
     $('btn-new').hidden = true;
-    notice(`이 브라우저 환경에서는 ${missing.join(', ')} 기능을 쓸 수 없습니다. https 주소에서 최신 Chrome·Edge·Safari·Firefox로 열어 주세요.`);
+    notice(`이 브라우저에서는 ${missing.join(', ')} 기능을 쓸 수 없어요. https 주소에서 최신 Chrome·Edge·Safari·Firefox로 열어 주세요.`);
     return;
   }
   if (!('webkitdirectory' in document.createElement('input'))) {
-    $('drop-help').textContent = '이 브라우저는 폴더 고르기를 지원하지 않습니다. 폴더를 끌어 놓거나, 컴퓨터의 Chrome·Edge·Safari·Firefox를 써 주세요.';
+    $('drop-help').textContent = '이 브라우저는 폴더 고르기를 지원하지 않아요. 폴더를 끌어 놓거나 컴퓨터의 Chrome·Edge·Safari·Firefox를 써 주세요.';
   }
   openLock();
 })();

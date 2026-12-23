@@ -1,17 +1,17 @@
-/* 종이와 잉크: 미색 바탕, 먹색 글자, 강조색은 하나 */
+/* 검은 바탕, 밝은 글자, 강조색은 하나 (기기 설정과 상관없이 항상 어둡게) */
 :root {
-  --paper: #f2eee5;
-  --paper-2: #e8e2d4;
-  --ink: #15140f;
-  --ink-2: #57534a;
-  --ink-3: #807a6d;
-  --rule: #cdc5b3;
-  --accent: #d63a24;
-  --mix-0: #b9b19e;
+  --paper: #0c0c0d;
+  --paper-2: #19191b;
+  --ink: #f1efe9;
+  --ink-2: #b3afa5;
+  --ink-3: #8b877e;
+  --rule: #2d2c2a;
+  --accent: #ff6247;
+  --mix-0: #4a4740;
   --mix-1: var(--accent);
-  --mix-2: #6f6a5d;
+  --mix-2: #8d877a;
   --mix-3: var(--ink);
-
+  color-scheme: dark;
   --sans: "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 
@@ -25,19 +25,6 @@
 
   --pad: clamp(20px, 4vw, 56px);
   --ease: cubic-bezier(.2, .7, .2, 1);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #13120e;
-    --paper-2: #1d1b16;
-    --ink: #ede8dc;
-    --ink-2: #b0aa9c;
-    --ink-3: #8a8477;
-    --rule: #34312a;
-    --accent: #ff6247;
-    --mix-0: #4a463d;
-    --mix-2: #8d877a;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -286,7 +273,7 @@ code { font-family: var(--mono); font-size: .9em; background: var(--paper-2); pa
 .foot p { margin: 0 0 6px; }
 
 .dialog { border: 1px solid var(--ink); background: var(--paper); color: var(--ink); padding: 28px; width: min(440px, calc(100vw - 32px)); }
-.dialog::backdrop { background: rgba(21, 20, 15, .45); }
+.dialog::backdrop { background: rgba(0, 0, 0, .62); }
 .dialog h2 { margin: 0 0 4px; font-size: var(--fs-xl); letter-spacing: -.02em; }
 
 /* 도구별 목록: 도구 이름은 본문 글꼴로 */
@@ -333,3 +320,17 @@ code { font-family: var(--mono); font-size: .9em; background: var(--paper-2); pa
 .limit-none { margin: 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--ink-2); word-break: keep-all; }
 @media (max-width: 720px) { .limit + .limit { padding-left: 0; border-left: 0; } }
 .limit-used.reset { flex-basis: 100%; margin-left: 0; }
+/* 도구별 색 (검은 바탕에서 색약 기준까지 확인한 세 가지) */
+:root { --t-claude: #338ced; --t-codex: #e76624; --t-antigravity: #00a888; }
+.t-claude { --tc: var(--t-claude); }
+.t-codex { --tc: var(--t-codex); }
+.t-antigravity { --tc: var(--t-antigravity); }
+.chart .bar[class*="t-"] { fill: var(--tc); }
+.chart .bar-stack { transition: opacity .15s; }
+.chart .bar-stack.dim { opacity: .25; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--tc, var(--ink)); margin-right: 6px; vertical-align: -1px; flex: none; }
+.chart-legend { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--fs-sm); color: var(--ink-2); }
+.chart-legend li { display: inline-flex; align-items: center; }
+.models.tools li .model-track i[class*="t-"] { background: var(--tc); }
+.tip-r .sw { width: 8px; height: 8px; }
+.limit-fill[class*="t-"] { background: var(--tc); }

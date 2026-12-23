@@ -20,7 +20,7 @@
   const TOOL_NAME = Object.fromEntries(TOOLS);
   const TOP_SESSIONS = 50;
   // 어디서 썼는지: 같은 도구라도 터미널(CLI), 데스크톱 앱, 편집기(IDE)에서 쓸 수 있습니다.
-  const VIA = [['app', '앱'], ['cli', 'CLI'], ['ide', 'IDE'], ['exec', '자동 실행'], ['sdk', 'SDK'], ['other', '기타']];
+  const VIA = [['app', '앱'], ['cli', '터미널'], ['ide', '편집기'], ['exec', '자동 실행'], ['sdk', 'SDK'], ['other', '기타']];
   const VIA_NAME = Object.fromEntries(VIA);
   const viaClaude = (ep) => {
     const e = str(ep).toLowerCase();
