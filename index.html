@@ -131,7 +131,6 @@
         <div class="hero-main">
           <p class="eyebrow">Total tokens processed</p>
           <p class="hero-num" id="v-total">—</p>
-          <p class="lead" id="lead"></p>
         </div>
         <aside class="ticket" aria-label="사용 기간">
           <div class="ticket-row">
@@ -149,16 +148,25 @@
       </section>
 
       <section class="stats" aria-label="요약">
-        <div class="stat"><p class="label">실제로 쓴 날</p><p class="stat-num"><span id="v-active">—</span><small id="v-active-of"></small></p></div>
-        <div class="stat"><p class="label">세션</p><p class="stat-num" id="v-sessions">—</p></div>
-        <div class="stat"><p class="label">보낸 메시지</p><p class="stat-num" id="v-prompts">—</p></div>
-        <div class="stat"><p class="label">출력 토큰</p><p class="stat-num" id="v-output">—</p></div>
-        <div class="stat"><p class="label">API 호출</p><p class="stat-num"><span id="v-calls">—</span><small id="v-sub"></small></p></div>
+        <div class="stat"><p class="label">실제로 쓴 날</p><p class="stat-num"><span id="v-active">—</span><small id="v-active-of"></small></p><p class="stat-note">기간 중 한 번이라도 쓴 날</p></div>
+        <div class="stat"><p class="label">세션</p><p class="stat-num" id="v-sessions">—</p><p class="stat-note">대화(작업) 하나를 시작해 끝낼 때까지가 1세션</p></div>
+        <div class="stat"><p class="label">보낸 메시지</p><p class="stat-num" id="v-prompts">—</p><p class="stat-note">내가 직접 입력해 보낸 요청 수</p></div>
+        <div class="stat"><p class="label">출력 토큰</p><p class="stat-num" id="v-output">—</p><p class="stat-note">AI가 답하면서 새로 써 낸 글·코드의 양</p></div>
+        <div class="stat"><p class="label">API 호출</p><p class="stat-num"><span id="v-calls">—</span><small id="v-sub"></small></p><p class="stat-note">AI 모델에 답을 한 번 요청한 횟수. 메시지 하나에도 도구를 쓰며 여러 번 호출됩니다. 서브는 보조 에이전트가 한 호출</p></div>
+      </section>
+
+      <section class="block" id="sec-limits">
+        <header class="block-head">
+          <span class="block-no">01</span>
+          <h2>주간 한도</h2>
+          <p class="block-note">구독 요금제의 주간 사용 한도 가운데 얼마나 썼고 얼마나 남았는지. 도구가 기록에 남긴 마지막 값이라, 그 도구를 마지막으로 쓴 때 기준입니다.</p>
+        </header>
+        <ul class="limits" id="limits"></ul>
       </section>
 
       <section class="block" id="sec-tools">
         <header class="block-head">
-          <span class="block-no">01</span>
+          <span class="block-no">02</span>
           <h2>어떤 도구로</h2>
           <p class="block-note">도구별 총 토큰 비중과 앱·CLI별 비중. 도구마다 캐시를 세는 방식이 달라 총량보다 출력 토큰을 함께 보는 게 공정합니다.</p>
         </header>
@@ -167,7 +175,7 @@
 
       <section class="block" id="sec-mix">
         <header class="block-head">
-          <span class="block-no">02</span>
+          <span class="block-no">03</span>
           <h2>무엇에 토큰을 썼나</h2>
           <p class="block-note">긴 대화를 이어가면 앞부분을 캐시에 두고 매번 다시 읽습니다. 그래서 총량은 크지만 대부분 값싼 캐시 읽기입니다.</p>
         </header>
@@ -177,7 +185,7 @@
 
       <section class="block" id="sec-daily">
         <header class="block-head">
-          <span class="block-no">03</span>
+          <span class="block-no">04</span>
           <h2>날짜별 흐름</h2>
           <div class="seg" id="daily-seg" role="group" aria-label="지표">
             <button type="button" data-metric="total" aria-pressed="true">총 토큰</button>
@@ -201,7 +209,7 @@
       <div class="two">
         <section class="block" id="sec-hours">
           <header class="block-head">
-            <span class="block-no">04</span>
+            <span class="block-no">05</span>
             <h2>하루 중 언제</h2>
             <p class="block-note">시간대별 출력 토큰 합계</p>
           </header>
@@ -209,7 +217,7 @@
         </section>
         <section class="block" id="sec-models">
           <header class="block-head">
-            <span class="block-no">05</span>
+            <span class="block-no">06</span>
             <h2>어떤 모델로</h2>
             <p class="block-note">출력 토큰 비중</p>
           </header>
@@ -219,7 +227,7 @@
 
       <section class="block" id="sec-folders">
         <header class="block-head">
-          <span class="block-no">06</span>
+          <span class="block-no">07</span>
           <h2>어느 폴더에서</h2>
           <p class="block-note">폴더를 고르지 않고 시작한 세션은 “폴더 없는 세션”으로 묶었습니다. Antigravity 기록에는 폴더 정보가 없습니다.</p>
         </header>
@@ -233,7 +241,7 @@
 
       <section class="block" id="sec-sessions">
         <header class="block-head">
-          <span class="block-no">07</span>
+          <span class="block-no">08</span>
           <h2>가장 무거웠던 세션</h2>
           <p class="block-note">기간은 첫 기록부터 마지막 기록까지로, 중간에 쉰 시간도 들어 있습니다.</p>
         </header>

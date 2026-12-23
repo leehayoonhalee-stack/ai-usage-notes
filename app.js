@@ -423,8 +423,15 @@
     for (const k of L.files.keys()) if (!present.has(k)) return { rebuild: true };
     for (const e of logs) {
       let file;
-      try { file = await e.handle.getFile(); } catch (ex) { if (ex && ex.name === 'NotAllowedError') throw ex; failed++; continue; }
       const st = L.files.get(e.path);
+      // 한 번도 읽지 못한 파일(예: Windows 경로 길이 제한)은 더한 적이 없으니 건너뛰고 개수만 알립니다.
+      // 전에 읽던 파일을 못 읽게 되면 지금까지 읽은 것도 믿지 않고 다시 읽습니다.
+      try { file = await e.handle.getFile(); } catch (ex) {
+        if (ex && ex.name === 'NotAllowedError') throw ex;
+        if (st) failed++; else (L.unread = L.unread || new Set()).add(e.path);
+        continue;
+      }
+      if (L.unread) L.unread.delete(e.path);
       if (st && st.size === file.size && st.mtime === file.lastModified) continue;
       // 파일이 줄었거나, 지난번에 읽은 끝부분이 달라졌으면(지웠다 다시 쓴 경우) 처음부터 다시 셉니다.
       if (st && file.size < st.offset) return { rebuild: true };
@@ -470,10 +477,10 @@
       }
     }
     onProgress(1, totalBytes, totalBytes);
-    return { changed: work.length > 0, failed: 0, oversized: L.oversized || 0, skipped: L.agg.skippedLines() };
+    return { changed: work.length > 0, failed: 0, unread: L.unread ? L.unread.size : 0, oversized: L.oversized || 0, skipped: L.agg.skippedLines() };
   };
   // 처음부터 다시 읽으면, 등록 때 받아들인 "읽을 수 없는 줄"도 다시 확인받아야 합니다.
-  const resetLive = (L) => { L.agg = UsageParser.createAggregator(); L.files.clear(); L.broken = false; L.oversized = 0; L.big = new Set(); L.okSkipped = 0; L.okOversized = 0; };
+  const resetLive = (L) => { L.agg = UsageParser.createAggregator(); L.files.clear(); L.unread = new Set(); L.broken = false; L.oversized = 0; L.big = new Set(); L.okSkipped = 0; L.okOversized = 0; };
   const scanLiveFully = async (L, onProgress, isCurrent) => {
     if (L.broken) resetLive(L);
     let r = await scanLive(L, onProgress, isCurrent);
@@ -784,7 +791,7 @@
       if (linked) {
         const r = await scanLiveFully(linked, progress('reg-bar', 'reg-status'), () => stillValid(my));
         if (r && r.broken) throw new Error('기록을 읽는 사이 파일이 바뀌었거나 읽지 못한 파일이 있어요. 잠시 뒤 다시 등록해 주세요.');
-        result = r && { data: linked.agg.finish(), failed: r.failed, oversized: r.oversized, skipped: r.skipped };
+        result = r && { data: linked.agg.finish(), failed: r.failed + (r.unread || 0), oversized: r.oversized, skipped: r.skipped };
         if (result) { linked.okSkipped = r.skipped; linked.okOversized = r.oversized; } // 등록할 때 확인한 만큼은 받아들입니다.
       } else {
         result = await parseFiles(files, progress('reg-bar', 'reg-status'), () => stillValid(my));
@@ -855,7 +862,7 @@
     state.data = null;
     state.view = null;
     // 숨긴 화면에도 숫자가 남지 않게 모두 비웁니다.
-    ['chart-daily', 'chart-hours', 'models', 'tools', 'mix-bar', 'mix-legend', 't-folders', 't-sessions', 't-days', 'lead', 'who', 'foot-meta'].forEach((id) => { $(id).textContent = ''; });
+    ['chart-daily', 'chart-hours', 'models', 'tools', 'mix-bar', 'mix-legend', 't-folders', 't-sessions', 't-days', 'limits', 'who', 'foot-meta'].forEach((id) => { $(id).textContent = ''; });
     document.querySelectorAll('#screen-dash [id^="v-"]').forEach((e) => { e.textContent = '—'; e.removeAttribute('title'); });
     $('btn-more').hidden = true;
     $('btn-more').textContent = '';
@@ -877,6 +884,53 @@
     return e;
   };
 
+  /* ---------- 주간 한도 ---------- */
+  const winName = (m) => (m >= 10080 ? '주간' : m >= 1440 ? `${Math.round(m / 1440)}일` : m >= 60 ? `${Math.round(m / 60)}시간` : `${m}분`);
+  const when = (ms) => new Date(ms).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  const LIMIT_NONE = {
+    claude: 'Claude Code 기록에는 한도 정보가 남지 않아요. Claude 앱의 설정 › 사용량에서 볼 수 있어요. Claude 채팅·앱과 같은 한도를 함께 씁니다.',
+    antigravity: 'Antigravity 기록에는 한도 정보가 남지 않아요.',
+  };
+  const renderLimits = (d) => {
+    const ul = $('limits');
+    ul.textContent = '';
+    for (const t of d.tools) {
+      const li = el('li', 'limit');
+      li.append(el('p', 'limit-name', t.name));
+      const L = t.limits;
+      if (!L) { li.append(el('p', 'limit-none', LIMIT_NONE[t.tool] || '기록에 한도 정보가 없어요.')); ul.append(li); continue; }
+      const now = Date.now();
+      const wins = L.windows.slice().sort((a, b) => b.minutes - a.minutes);
+      for (const w of wins) {
+        const used = Math.max(0, Math.min(100, w.used));
+        const expired = w.resets && w.resets <= now;
+        const row = el('div', 'limit-row');
+        const nums = el('p', 'limit-nums');
+        nums.append(el('span', 'limit-win', `${winName(w.minutes)} 한도`));
+        if (expired) {
+          nums.append(el('span', 'limit-left', '100%'), el('span', 'limit-left-l', '남음'));
+          nums.append(el('span', 'limit-used reset', `지난 주기 ${used}% 사용 후 초기화됨`));
+        } else {
+          nums.append(el('span', 'limit-left', `${Math.round((100 - used) * 10) / 10}%`), el('span', 'limit-left-l', '남음'));
+          nums.append(el('span', 'limit-used', `${used}% 사용`));
+        }
+        const bar = el('div', 'limit-bar');
+        bar.setAttribute('role', 'meter');
+        bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
+        bar.setAttribute('aria-valuenow', String(expired ? 0 : used));
+        bar.setAttribute('aria-label', `${t.name} ${winName(w.minutes)} 한도 사용률`);
+        const fill = el('span', 'limit-fill');
+        fill.style.width = `${expired ? 0 : used}%`;
+        bar.append(fill);
+        row.append(nums, bar);
+        if (w.resets) row.append(el('p', 'limit-meta', expired ? `초기화: ${when(w.resets)} (지남)` : `초기화: ${when(w.resets)}`));
+        li.append(row);
+      }
+      li.append(el('p', 'limit-meta', `${when(L.t)} 마지막 기록 기준${L.plan ? ` · 요금제 ${L.plan}` : ''}`));
+      ul.append(li);
+    }
+  };
+
   const render = () => {
     const d = state.view;
     if (!d) return;
@@ -891,18 +945,7 @@
     if (m && m[2]) hero.append(el('span', 'unit', m[2]));
     hero.setAttribute('title', `${int(T.total)} 토큰`);
 
-    const peak = d.days.reduce((a, b) => (b.total > a.total ? b : a), d.days[0]);
-    const lead = $('lead');
-    lead.textContent = '';
-    const say = (t) => lead.append(document.createTextNode(t));
-    const bold = (t) => lead.append(el('b', null, t));
-    say(`${state.profile.name}님은 `); bold(korDay(d.first)); say('부터 '); bold(korDay(d.last));
-    say(`까지 ${d.spanDays}일 가운데 `); bold(`${d.activeDays}일`);
-    say(` ${d.tools.map((x) => x.name.replace(/ /g, '\u00a0')).join(', ')}를 썼습니다.`);
-    if (peak && peak.total > 0) {
-      say(' 가장 바빴던 날은 '); bold(korDay(peak.date));
-      say(`로, 하루에만 ${short(peak.total)} 토큰이 오갔습니다.`);
-    }
+    renderLimits(d);
 
     text('v-first', dot(d.first)); text('v-first-t', time(d.first));
     text('v-last', dot(d.last)); text('v-last-t', time(d.last));
@@ -1260,7 +1303,8 @@
     const names = live.roots.map((r) => r.name).join(', ');
     $('live-text').textContent = live.error
       || (live.progress ? live.progress
-        : `실시간 · ${names} · ${live.at ? `${hhmm(live.at)} 확인` : '확인 중'} · 1분마다 새 기록을 더합니다`);
+        : `실시간 · ${names} · ${live.at ? `${hhmm(live.at)} 확인` : '확인 중'} · 1분마다 새 기록을 더합니다`
+          + (live.unread && live.unread.size ? ` · 읽을 수 없는 파일 ${live.unread.size}개는 빼고 셉니다(경로가 너무 긴 파일일 수 있어요)` : ''));
     box.classList.toggle('paused', !!live.error);
   };
   const schedule = () => {

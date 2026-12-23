@@ -101,12 +101,28 @@
   const fromTokens = (t) => ({ in: t.input, out: t.output, cw: t.cache_write, cr: t.cache_read, calls: t.api_calls });
   const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
   const str = (x) => (typeof x === 'string' ? x : '');
+  const fin = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+  // Codex 기록에 함께 남는 사용 한도(rate_limits). 창 길이(분)·쓴 비율(%)·초기화 시각만 꺼냅니다.
+  const limitsOf = (rl, t) => {
+    if (!isObj(rl)) return null;
+    const windows = [rl.primary, rl.secondary].filter(isObj).map((w) => ({
+      minutes: fin(w.window_minutes), used: fin(w.used_percent), resets: fin(w.resets_at) != null ? w.resets_at * 1000 : null,
+    })).filter((w) => w.minutes != null && w.used != null && w.used >= 0 && w.used <= 1000);
+    return windows.length ? { t, plan: str(rl.plan_type).slice(0, 40), windows } : null;
+  };
+  // 저장된 한도 값을 검사합니다(화면에 그대로 쓰므로 숫자만 남김).
+  const cleanLimits = (l) => {
+    if (!isObj(l) || !Array.isArray(l.windows) || fin(l.t) == null) return null;
+    const windows = l.windows.filter(isObj).map((w) => ({ minutes: fin(w.minutes), used: fin(w.used), resets: fin(w.resets) }))
+      .filter((w) => w.minutes != null && w.used != null).slice(0, 4);
+    return windows.length ? { t: l.t, plan: str(l.plan).slice(0, 40), windows } : null;
+  };
   const textOf = (content, type) => (typeof content === 'string' ? content
     : Array.isArray(content) ? content.filter((x) => isObj(x) && (!type || type.includes(x.type))).map((x) => str(x.text)).join('\n')
       : '').trim();
 
   // 도구 하나의 기록 모음
-  const bucket = () => ({ msgs: new Map(), prompts: new Map(), sessions: new Map(), fallback: new Map(), records: 0, account: '' });
+  const bucket = () => ({ msgs: new Map(), prompts: new Map(), sessions: new Map(), fallback: new Map(), records: 0, account: '', limits: null });
   const TZ = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   function createAggregator() {
@@ -188,6 +204,10 @@
       }
       b.records++;
       touchSession(b, sid, t, '');
+      if (r.type === 'event_msg' && p.type === 'token_count' && isObj(p.rate_limits)) {
+        const l = limitsOf(p.rate_limits, t);
+        if (l && (!b.limits || t >= b.limits.t)) b.limits = l; // 가장 최근 값만 남깁니다.
+      }
       if (r.type === 'token_usage_record' && isObj(p.usage)) {
         const key = str(p.response_id) ? `r:${p.response_id}` : `o:${sid}:${r.ordinal != null ? r.ordinal : `${path}#${b.records}`}`;
         putMsg(b, key, codexRec(p.usage, { t, sid, model: str(p.model) || f.model || '?', side: false }));
@@ -330,6 +350,7 @@
         topSessions: sessionRows.slice(0, TOP_SESSIONS),
         surfaces: [...via.entries()].map(([k, v]) => Object.assign({ tool, via: k, sessions: v.sids.size }, tokens(v))).sort((a, c) => c.total - a.total),
         account: b.account,
+        limits: b.limits,
       };
     }
 
@@ -409,6 +430,7 @@
         tool: s.tool, name: TOOL_NAME[s.tool], first: s.first, last: s.last, sessions: s.sessions, prompts: s.prompts,
         account: typeof s.account === 'string' ? s.account : '',
         surfaces: Array.isArray(s.surfaces) ? s.surfaces : [],
+        limits: cleanLimits(s.limits),
       }, s.total)),
       models: [].concat(...list.map((s) => s.models)).sort(byOutput),
       folders: [].concat(...list.map((s) => s.folders)).sort(byTotal),
@@ -432,7 +454,11 @@
       if (before && s.total.api_calls < before) shrunk.push({ tool: k, before, after: s.total.api_calls });
       // 이번 기록에서 계정을 못 찾았으면 전에 찾았거나 직접 넣은 계정을 이어 씁니다.
       const keep = !s.account && o.tools[k] && o.tools[k].account && (o.tools[k].timeZone || o.timeZone) === fresh.timeZone;
-      tools[k] = keep ? Object.assign({}, s, { account: o.tools[k].account }) : s;
+      let next = keep ? Object.assign({}, s, { account: o.tools[k].account }) : s;
+      // 사용 한도는 더 최근에 기록된 쪽을 씁니다(일부 폴더만 다시 읽어도 최신 값이 남도록).
+      const ol = o.tools[k] && cleanLimits(o.tools[k].limits);
+      if (ol && (!cleanLimits(next.limits) || ol.t > next.limits.t)) next = Object.assign({}, next, { limits: ol });
+      tools[k] = next;
     }
     return { merged: { version: 3, generatedAt: fresh.generatedAt, timeZone: fresh.timeZone, tools }, dropped, shrunk };
   }
